@@ -29,7 +29,34 @@ jobs:
       - name: Yahoo Finance historical data
         id: yahoo
         continue-on-error: true
-        run: python -m engine.collector --ticker AAPL --years 10
+        run: |
+          python - <<'PY'
+          from datetime import date, timedelta
+          from engine.sources import fetch
+          from engine.market import normalize_chart
+          today = date.today()
+          start = today.replace(year=today.year-10, day=min(today.day,28))
+          # AAPL is a long-listed, liquid equity: check daily density, not just HTTP 200.
+          for period in ("10y", "max"):
+              url = "https://query1.finance.yahoo.com/v8/finance/chart/AAPL?range="+period+"&interval=1d&events=div%2Csplits"
+              try:
+                  raw = fetch(url, "Investment research", interval=1.0)
+                  report = normalize_chart(raw, "AAPL", url, start.isoformat())
+              except (RuntimeError, ValueError, KeyError) as exc:
+                  print("Yahoo", period, "request/parse failed:", type(exc).__name__)
+                  continue
+              rows = report["rows"]
+              first = date.fromisoformat(rows[0]["price_date"])
+              last = date.fromisoformat(rows[-1]["price_date"])
+              max_gap = max(((date.fromisoformat(b["price_date"])-date.fromisoformat(a["price_date"])).days for a,b in zip(rows,rows[1:])), default=9999)
+              print("Yahoo", period, "bars", len(rows), "first", first, "last", last, "max_calendar_gap", max_gap, "invalid_bars", len(report["gap_dates"]))
+              if len(rows)>=2300 and first<=start+timedelta(days=14) and today-timedelta(days=7)<=last<=today and max_gap<=10 and not report["gap_dates"]:
+                  print("PASS: AAPL ten-year daily-history sanity checks")
+                  break
+              print("FAIL: incomplete or stale AAPL daily history")
+          else:
+              raise SystemExit("Yahoo history coverage gate failed")
+          PY
       - name: SEC EDGAR financial facts
         id: sec
         continue-on-error: true
