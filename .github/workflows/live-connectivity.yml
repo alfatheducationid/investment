@@ -67,7 +67,22 @@ jobs:
             echo "BLOCKED: SEC_USER_AGENT secret not configured (operator name and contact email)."
             exit 2
           fi
-          python -m engine.collector --cik 320193 --years 10
+          python - <<'PY'
+          from datetime import date, timedelta
+          from engine.sources import sec_facts
+          from engine.financial import extract_facts
+          today=date.today()
+          earliest=today.replace(year=today.year-10,day=min(today.day,28))
+          payload,url=sec_facts(320193)
+          report=extract_facts(payload,url,earliest.isoformat(),today.isoformat())
+          facts=report["facts"]
+          tags={f["tag"] for f in facts}
+          recent=max((f["end"] for f in facts),default="1900-01-01")
+          print("SEC facts",len(facts),"distinct tags",len(tags),"latest period",recent)
+          if not facts or not {"NetIncomeLoss","Assets"}.issubset(tags) or date.fromisoformat(recent)<today-timedelta(days=400):
+              raise SystemExit("FAIL: SEC facts empty, incomplete or stale")
+          print("PASS: SEC Apple facts, identity and recency checked")
+          PY
       - name: Supabase authenticated read-only access
         id: supabase
         continue-on-error: true
