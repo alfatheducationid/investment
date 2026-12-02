@@ -1,0 +1,96 @@
+name: Step 1 - Live connectivity
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/live-connectivity.yml'
+permissions:
+  contents: read
+concurrency:
+  group: live-connectivity
+  cancel-in-progress: false
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '8f65e25891edba0e8efa75c954a70cdce4150e82'
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Nasdaq Trader listing access
+        id: nasdaq
+        continue-on-error: true
+        run: python -m engine.collector --listings
+      - name: Yahoo Finance historical data
+        id: yahoo
+        continue-on-error: true
+        run: python -m engine.collector --ticker AAPL --years 10
+      - name: SEC EDGAR financial facts
+        id: sec
+        continue-on-error: true
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: |
+          if [ -z "$SEC_USER_AGENT" ]; then
+            echo "BLOCKED: SEC_USER_AGENT secret not configured (operator name and contact email)."
+            exit 2
+          fi
+          python -m engine.collector --cik 320193 --years 10
+      - name: Supabase authenticated read-only access
+        id: supabase
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlsplit
+          expected = "https://thmeewgzybmjwtsoimbp.supabase.co"
+          url = (os.getenv("SUPABASE_URL") or expected).rstrip("/")
+          if url != expected:
+              sys.exit("BLOCKED: configured URL does not match intended project")
+          endpoint = url + "/rest/v1/stocks?select=ticker& ticker=eq.AAPL&limit=1".replace(" ", "")
+          key = os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+          if not key:
+              try:
+                  with urlopen(Request(endpoint), timeout=20) as response:
+                      print("Unauthenticated HTTP", response.status, "- not proof of authorized access")
+              except HTTPError as exc:
+                  print("Unauthenticated HTTP", exc.code, "- gateway reachable")
+              except (URLError, TimeoutError):
+                  print("Unauthenticated network connection unavailable")
+              sys.exit("BLOCKED: no Supabase credential configured")
+          headers = {"apikey": key, "Accept":"application/json"}
+          if not key.startswith("sb_secret_"):
+              headers["Authorization"] = "Bearer " + key
+          try:
+              with urlopen(Request(endpoint, headers=headers), timeout=30) as response:
+                  rows = json.load(response)
+          except HTTPError as exc:
+              sys.exit(f"FAIL: authenticated Supabase HTTP {exc.code}")
+          except (URLError, TimeoutError):
+              sys.exit("FAIL: Supabase network unavailable")
+          if not isinstance(rows,list) or len(rows)!=1 or rows[0].get("ticker")!="AAPL":
+              sys.exit("FAIL: expected AAPL record not accessible")
+          print("PASS: existing AAPL stock record readable; no writes")
+          PY
+      - name: Final gate
+        if: always()
+        env:
+          NASDAQ: ${{ steps.nasdaq.outcome }}
+          YAHOO: ${{ steps.yahoo.outcome }}
+          SEC: ${{ steps.sec.outcome }}
+          SUPABASE: ${{ steps.supabase.outcome }}
+        run: |
+          printf '| Source | Result |\n|---|---|\n| Nasdaq | %s |\n| Yahoo | %s |\n| SEC | %s |\n| Supabase | %s |\n' "$NASDAQ" "$YAHOO" "$SEC" "$SUPABASE" >> "$GITHUB_STEP_SUMMARY"
+          echo "Nasdaq=$NASDAQ Yahoo=$YAHOO SEC=$SEC Supabase=$SUPABASE"
+          test "$NASDAQ" = success && test "$YAHOO" = success && test "$SEC" = success && test "$SUPABASE" = success
