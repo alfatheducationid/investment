@@ -6,6 +6,8 @@ on:
       - 'engine/**'
       - 'tests/**'
       - '.github/workflows/test-engine.yml'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
