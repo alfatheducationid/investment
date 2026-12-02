@@ -1,11 +1,11 @@
 """Additive, idempotent source persistence. Never updates/deletes old rows."""
-import argparse,base64,gzip,hashlib,json,os,time
+import argparse,base64,gzip,hashlib,json,os,re,time
 from collections import defaultdict
 from datetime import date,datetime,timedelta
 from zoneinfo import ZoneInfo
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError,URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode,quote
 from .sources import fetch,sec_facts
 from .market import normalize_chart
 from .financial import extract_facts
@@ -79,7 +79,7 @@ def collect(ticker,store):
     if not stock["cik"]: raise ValueError("missing CIK")
     today=datetime.now(ZoneInfo("America/New_York")).date()
     earliest=today.replace(year=today.year-10,day=min(today.day,28))
-    url="https://query1.finance.yahoo.com/v8/finance/chart/"+ticker+"?range=10y&interval=1d&events=div%2Csplits"
+    url="https://query1.finance.yahoo.com/v8/finance/chart/"+quote(ticker,safe="")+"?range=10y&interval=1d&events=div%2Csplits"
     report=normalize_chart(fetch(url,"Investment research",interval=1.0),ticker,url,earliest.isoformat())
     if report["currency"]!=stock["currency"]: raise ValueError("currency mismatch")
     # Exclude today's potentially unfinished session. Provider adjustments retained.
@@ -110,9 +110,10 @@ def persist(store,batches,daily):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--ticker",required=True,choices=["AAPL"],help="approved single-ticker persistence pilot")
+    p.add_argument("--ticker",required=True,help="one existing ticker per pilot invocation")
     p.add_argument("--commit",action="store_true")
     a=p.parse_args()
+    if not re.fullmatch(r'[A-Z0-9][A-Z0-9.\\-]{0,14}',a.ticker): p.error('invalid ticker')
     store=Store(); batches,daily=collect(a.ticker,store)
     size=sum(len(b["payload"]) for b in batches)
     if size>2_000_000: raise RuntimeError("pilot payload exceeds safety limit")
