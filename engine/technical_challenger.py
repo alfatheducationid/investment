@@ -1,6 +1,7 @@
 """Research-only technical challenger v2.0. Never changes approved baseline ranks."""
 from statistics import mean
 from math import isfinite
+from bisect import bisect_left,bisect_right
 from collections import defaultdict
 from .incremental import latest_rows
 from .scoring import weighted
@@ -18,19 +19,22 @@ def curve(x,points):
     for (a,b),(c,d) in zip(points,points[1:]):
         if a<=x<=c:return b+(d-b)*(x-a)/(c-a)
     return points[-1][1]
-def percentile(x,vs):
-    vs=sorted(vs);n=len(vs)
-    if not n:return None
-    lo,hi=vs[int((n-1)*.01)],vs[int((n-1)*.99)]
-    clip=lambda v:max(lo,min(hi,v))
-    q=clip(x)
-    return 100*(sum(clip(v)<q for v in vs)+.5*sum(clip(v)==q for v in vs))/n
+def distribution(vs):
+    vs=sorted(vs)
+    if not vs:return []
+    lo,hi=vs[int((len(vs)-1)*.01)],vs[int((len(vs)-1)*.99)]
+    return [max(lo,min(hi,v)) for v in vs]
+def percentile_sorted(x,vs):
+    if not vs:return None
+    q=max(vs[0],min(vs[-1],x))
+    return 100*(bisect_left(vs,q)+bisect_right(vs,q))/(2*len(vs))
+def percentile(x,vs):return percentile_sorted(x,distribution(vs))
 def ordered(rows):
     return sorted(latest_rows("yahoo_daily",rows).values(),key=lambda x:x["price_date"])
 def features(rows):
     r=rows[-252:]
     if len(r)<220:return {}
-    if any(not isinstance(x.get("adjusted_close"),(int,float)) or not isfinite(x["adjusted_close"]) or x["adjusted_close"]<=0 or x["close"]<=0 for x in r):return {}
+    if any(not all(isinstance(x.get(k),(int,float)) and isfinite(x[k]) for k in ("adjusted_close","close","high","low","volume")) or x["adjusted_close"]<=0 or x["close"]<=0 or x["high"]<x["low"] or x["volume"]<0 for x in r):return {}
     p=[x["adjusted_close"] for x in r];last=p[-1]
     sma=lambda n,lag=0:mean(p[len(p)-lag-n:len(p)-lag])
     s,m=sma(50),sma(200)
@@ -73,12 +77,14 @@ def score_cohort(items):
         for k,v in (("sic4",sic),("sic2",sic[:2]),("sector",x.get("sector"))):
             if v:atr_groups[(k,v)].append(f["atr14_pct"])
     cols={k:[x["features"][k] for x in valid] for k in ("price_vs_sma50","price_vs_sma200","sma50_slope","sma200_slope","momentum_1m","momentum_3m","volume_price")}
+    cols={k:distribution(v) for k,v in cols.items()}
+    atr_groups={k:distribution(v) for k,v in atr_groups.items()}
     result={}
     for x in items:
         f=x.get("features") or {};base={};ch={}
         if f and len(valid)>=10:
             for k,vs in cols.items():
-                ch[k]=percentile(f[k],vs)
+                ch[k]=percentile_sorted(f[k],vs)
                 if k in BASE_WEIGHTS:base[k]=ch[k]
             ch["ma_alignment"]=f["ma_alignment"]
             ch["rsi14"]=base["rsi14"]=curve(f["rsi14"],RSI)
@@ -88,7 +94,7 @@ def score_cohort(items):
             for k,v in (("sic4",sic),("sic2",sic[:2]),("sector",x.get("sector"))):
                 peers=atr_groups.get((k,v),[])
                 if len(peers)>=10:
-                    ch["atr14_pct"]=base["atr14_pct"]=curve(percentile(f["atr14_pct"],peers),ATR);break
+                    ch["atr14_pct"]=base["atr14_pct"]=curve(percentile_sorted(f["atr14_pct"],peers),ATR);break
         result[x["stock_id"]]=dict(version="technical-v2-challenger",status="RESEARCH_ONLY",
              features=f,challenger=weighted(ch,WEIGHTS,minimum=len(WEIGHTS),shrink=False),
              baseline_proxy=weighted(base,BASE_WEIGHTS,minimum=len(BASE_WEIGHTS),shrink=False),

@@ -1,6 +1,7 @@
 """KB v4.1 metrics, peer quality scoring and evidence-gated valuation."""
 from collections import defaultdict,Counter
 from math import isfinite
+from bisect import bisect_left,bisect_right
 from statistics import mean
 from datetime import date
 from .scoring import weighted,TECH,rank
@@ -67,7 +68,7 @@ def fundamentals(facts):
     return dict(revenue_growth=growth(rev[d],rev.get(prev)),net_income_growth=growth(ni.get(d),ni.get(prev)),operating_margin=ratio(op.get(d),rev[d]),roe=ratio(ni.get(d),avg),debt_equity=de,fcf_margin=ratio(cfo[d]-cap[d],rev[d]) if d in cfo and d in cap else None,period_end=d)
 def technical(rows):
     r=sorted(latest_rows("yahoo_daily",rows).values(),key=lambda x:x["price_date"])
-    if len(r)<201 or any(x.get("adjusted_close") is None for x in r[-201:]):return {}
+    if len(r)<201 or any(not all(finite(x.get(k)) for k in ("adjusted_close","close","high","low","volume")) or x["adjusted_close"]<=0 or x["close"]<=0 or x["high"]<x["low"] or x["volume"]<0 for x in r[-201:]):return {}
     r=r[-201:]
     p=[x["adjusted_close"] for x in r];last=p[-1]
     changes=[b-a for a,b in zip(p,p[1:])]
@@ -78,15 +79,24 @@ def technical(rows):
     atr=mean(tr[:14])
     for x in tr[14:]:atr=(13*atr+x)/14
     return dict(price_vs_sma50=last/mean(p[-50:])-1,price_vs_sma200=last/mean(p[-200:])-1,rsi14=rsi,momentum_1m=last/p[-22]-1,momentum_3m=last/p[-64]-1,relative_volume=ratio(r[-1]["volume"],mean(x["volume"] for x in r[-21:-1])),atr14_pct=ratio(atr,r[-1]["close"]),price=r[-1]["close"],price_date=r[-1]["price_date"])
-def percentile(value,values,reverse=False):
-    v=sorted(values);n=len(v)
-    lo=v[int((n-1)*.01)];hi=v[int((n-1)*.99)]
-    clip=lambda x:max(lo,min(hi,x))
-    q=clip(value);a=[clip(x) for x in v]
-    score=100*(sum(x<q for x in a)+.5*sum(x==q for x in a))/n
+def finite(v):
+    return isinstance(v,(int,float)) and not isinstance(v,bool) and isfinite(v)
+def peer_distribution(values):
+    v=sorted(x for x in values if finite(x))
+    if not v:return []
+    lo,hi=v[int((len(v)-1)*.01)],v[int((len(v)-1)*.99)]
+    return [max(lo,min(hi,x)) for x in v]
+def percentile_sorted(value,v,reverse=False):
+    if not v or not finite(value):return None
+    q=max(v[0],min(v[-1],value))
+    score=100*(bisect_left(v,q)+bisect_right(v,q))/(2*len(v))
     return 100-score if reverse else score
+def percentile(value,values,reverse=False):
+    return percentile_sorted(value,peer_distribution(values),reverse)
+def valid_curve(points):
+    return isinstance(points,(list,tuple)) and len(points)>=2 and all(isinstance(p,(list,tuple)) and len(p)==2 and finite(p[0]) and finite(p[1]) and 0<=p[1]<=100 for p in points) and all(a[0]<b[0] for a,b in zip(points,points[1:]))
 def curve(x,points):
-    if not points or len(points)<2:return None
+    if not finite(x) or not valid_curve(points):return None
     if x<=points[0][0]:return points[0][1]
     for (a,b),(c,d) in zip(points,points[1:]):
         if a<=x<=c:return b+(d-b)*(x-a)/(c-a)
@@ -97,44 +107,72 @@ def screen(s,day):
     for name in ("collect-market","collect-financial"):
         j=s.get("jobs/"+name,{})
         if not j.get("initial_complete"):raise RuntimeError("initial collection not attempted for full universe")
-    data=[]; challenger_inputs=[]
+    data=build_metrics(s,stocks)
+    score_metrics(data,s.get("approved_technical_curves",{}))
+    rank(data)
+    s.put("screening/"+day.isoformat(),data);s.put("screening/latest",data)
+    statuses=dict(Counter(r["status"] for r in data))
+    s.put("jobs/screen",dict(initial_complete=True,cycle=day.isoformat(),attempted=len(data),ranked=statuses.get("scored_provisional",0),statuses=statuses,valid_fundamental=sum(r["fundamental"]["score"] is not None for r in data),valid_technical=sum(r["technical"]["score"] is not None for r in data),decision_ready=False))
+    return dict(attempted=len(data),ranked=statuses.get("scored_provisional",0),statuses=statuses)
+def build_metrics(s,stocks):
+    data=[]
     for sid,r in stocks.items():
-        f=fundamentals(s.get("financial/"+sid,[]));market=s.get("market/"+sid,[]);t=technical(market)
-        challenger_inputs.append(dict(stock_id=sid,sic=r.get("sic"),sector=r.get("sector"),features=features(ordered(market))))
-        data.append(dict(stock_id=sid,ticker=r["ticker"],sic=str(r.get("sic") or ""),sector=r.get("sector"),profile=profile(r),fundamental_metrics=f,technical_metrics=t))
+        errors={};f={};t={};ch={};market=[]
+        try:
+            f=fundamentals(s.get("financial/"+sid,[]))
+        except (ValueError,KeyError,TypeError,ZeroDivisionError,RuntimeError,OSError) as exc:
+            errors["financial"]=type(exc).__name__
+        try:
+            market=s.get("market/"+sid,[])
+            t=technical(market)
+        except (ValueError,KeyError,TypeError,ZeroDivisionError,RuntimeError,OSError) as exc:
+            errors["market"]=type(exc).__name__
+        try:
+            ch=features(ordered(market))
+        except (ValueError,KeyError,TypeError,ZeroDivisionError,RuntimeError,OSError) as exc:
+            errors["challenger"]=type(exc).__name__
+        data.append(dict(stock_id=sid,ticker=r["ticker"],sic=str(r.get("sic") or ""),sector=r.get("sector"),profile=profile(r),fundamental_metrics=f,technical_metrics=t,challenger_features=ch,source_dates={"financial_period":f.get("period_end"),"market_date":t.get("price_date")},data_errors=errors))
+    return data
+def score_metrics(data,curves):
     groups=defaultdict(list)
     for r in data:
         for k,v in r["fundamental_metrics"].items():
             if isinstance(v,(int,float)) and isfinite(v):
                 for level,g in (("sic4",r["sic"]),("sic2",r["sic"][:2]),("sector",r["sector"])):
                     if g:groups[(level,g,k,r["profile"])].append(v)
-    curves=s.get("approved_technical_curves",{})
+    groups={k:peer_distribution(v) for k,v in groups.items()}
+    tech_groups={k:peer_distribution([r["technical_metrics"].get(k) for r in data]) for k in TECH}
     for r in data:
         f=r["fundamental_metrics"];t=r["technical_metrics"];comp={}
         weights=PROFILES.get(r["profile"])
         for k in weights or {}:
-            if not isinstance(f.get(k),(int,float)):continue
+            if not finite(f.get(k)):continue
             for level,g in (("sic4",r["sic"]),("sic2",r["sic"][:2]),("sector",r["sector"])):
                 vals=groups.get((level,g,k,r["profile"]),[])
-                if len(vals)>=10:comp[k]=percentile(f[k],vals,k=="debt_equity");break
+                if len(vals)>=10:comp[k]=percentile_sorted(f[k],vals,k=="debt_equity");break
         tech={}
         for k in TECH:
-            if not isinstance(t.get(k),(int,float)):continue
+            if not finite(t.get(k)):continue
             if k in ("rsi14","relative_volume","atr14_pct"):
                 v=curve(t[k],curves.get(k))
                 if v is not None:tech[k]=v
             else:
-                vals=[x["technical_metrics"][k] for x in data if isinstance(x["technical_metrics"].get(k),(int,float))]
-                if len(vals)>=10:tech[k]=percentile(t[k],vals)
+                vals=tech_groups[k]
+                if len(vals)>=10:tech[k]=percentile_sorted(t[k],vals)
         fs=weighted(comp,weights) if weights else {"score":None,"confidence":0}
         ts=weighted(tech,TECH,minimum=7,shrink=False)
         F,T=fs["score"],ts["score"]
         r.update(fundamental=fs,technical=ts,weights=weights,fundamental_components=comp,technical_components=tech,core=.8*F+.2*T if F is not None and T is not None else None,tactical=.3*F+.7*T if F is not None and T is not None else None,status="scored_provisional" if F is not None and T is not None else "insufficient_data_or_rules")
-    challenger=score_cohort(challenger_inputs)
+        missing_rules=[k for k in ("rsi14","relative_volume","atr14_pct") if not valid_curve(curves.get(k))]
+        r["missing_technical_rules"]=missing_rules
+        r["fundamental_status"]="PROVISIONAL" if F is not None else "INSUFFICIENT_DATA"
+        r["technical_status"]="PROVISIONAL" if T is not None else "MISSING_APPROVED_RULES" if missing_rules and all(finite(t.get(k)) for k in TECH) else "INSUFFICIENT_DATA"
+        if F is None:r["status"]="insufficient_fundamental"
+        elif T is None:r["status"]="blocked_scoring_rules" if r["technical_status"]=="MISSING_APPROVED_RULES" else "insufficient_technical"
+        if r["data_errors"].get("market") or r["data_errors"].get("financial"):r["status"]="collection_read_error";r["core"]=None;r["tactical"]=None
+    challenger=score_cohort([dict(stock_id=r["stock_id"],sic=r["sic"],sector=r["sector"],features=r.pop("challenger_features")) for r in data])
     for r in data:r["technical_challenger"]=challenger[r["stock_id"]]
-    rank(data);s.put("screening/"+day.isoformat(),data);s.put("screening/latest",data)
-    s.put("jobs/screen",dict(initial_complete=True,cycle=day.isoformat(),attempted=len(data)))
-    return dict(attempted=len(data),ranked=sum(r["core"] is not None for r in data))
+    return data
 def value_model(m):
     if not m.get("sources") or not m.get("method") or not m.get("share_basis"):raise ValueError("issuer evidence/ share basis required")
     method=m["method"];out={}
