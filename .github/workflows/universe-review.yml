@@ -17,11 +17,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '8983f67e1cf54291169f03256b516b094c1f1bbd'
+          ref: '161efd9204125f23a7758a6aa851d688646fa5ab'
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Compile and run offline tests
+        run: |
+          python -m compileall -q engine tests
+          python -m unittest discover -s tests -v
       - name: Review all flagged rows
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
