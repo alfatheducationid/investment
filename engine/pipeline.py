@@ -9,7 +9,7 @@ from urllib.parse import quote,urlencode
 from zoneinfo import ZoneInfo
 from .sources import fetch,sec_agent,sec_facts,sec_tickers,yahoo_chart
 from .universe import BASE,directory,reconcile,alias
-from .eligibility import decide
+from .eligibility_v2 import classify,VERSION as ELIGIBILITY_VERSION
 from .market import normalize_chart
 from .financial import extract_facts,FORMS
 from .history_policy import years_before
@@ -48,7 +48,7 @@ def universe(s):
     old_by_id={r["id"]:r for r in old if r.get("id")}
     rows=reconcile(listings,sec_tickers(),[r for r in old if r.get("id") and r.get("status")=="ELIGIBLE"])
     evidence={};out=[]
-    candidates=sorted({r["sec_cik"] for r in rows if r.get("sec_cik") and r["kind"]=="listing" and decide(r,None)[0]!="EXCLUDED"})
+    candidates=sorted({r["sec_cik"] for r in rows if r.get("sec_cik") and r["kind"]=="listing" and classify(r)[0]!="EXCLUDED"})
     def issuer_evidence(cik):
         try:
             d=submissions(cik);recent=d.get("filings",{}).get("recent",{})
@@ -60,21 +60,20 @@ def universe(s):
             evidence[cik]=e
             if i%500==0:print(json.dumps({"issuer_evidence_checked":i,"total":len(candidates)}),flush=True)
     for r in rows:
-        cik=r.get("sec_cik");review=None
-        preliminary=decide(r,None)
-        if preliminary[0]!="EXCLUDED" and r["kind"]=="listing" and cik:
-            review={"evidence":{"sec_evidence":[evidence.get(cik,{})]}}
-        status,cls,reason=decide(r,review)
-        if status=="ELIGIBLE" and r.get("sec_match") not in {"exact_ticker_exchange","unique_punctuation_alias"}:
-            status,reason="UNRESOLVED","current SEC exchange crosswalk mismatch"
-        # Never accept prior-only classification after failed current evidence check for new identities.
+        cik=r.get("sec_cik")
+        ev=evidence.get(cik,{})
+        status,cls,reason=classify(r,ev)
+        # Existing IDs preserve continuity only, not eligibility.
         sid=digest([r["ticker"],r.get("exchange"),cik or r.get("prior_cik")])[:24]
         if r.get("existing_id") and r["kind"]=="existing_only":sid=r["existing_id"]
         elif r.get("existing_id") and status=="ELIGIBLE":sid=r["existing_id"]
-        row=dict(r,id=sid,status=status,classification=cls,reason=reason,cik=cik or r.get("prior_cik"),asset_type="stock" if status=="ELIGIBLE" else cls,listing_status="active" if r["kind"]=="listing" else "unresolved",currency="USD",sic=(evidence.get(cik) or {}).get("sic"),metadata={"eligible_for_screening":status=="ELIGIBLE","security_class":cls})
+        row=dict(r,id=sid,status=status,classification=cls,reason=reason,classification_version=ELIGIBILITY_VERSION,financial_coverage="NOT_ASSESSED",issuer_evidence={"sec_checked":bool(ev),"annual_filing_available":bool(ev.get("annual_filings")),"sec_exchanges":ev.get("exchanges",[])},cik=cik or r.get("prior_cik"),asset_type="stock" if status=="ELIGIBLE" else cls,listing_status="active" if r["kind"]=="listing" else "unresolved",currency="USD",sic=(evidence.get(cik) or {}).get("sic"),metadata={"eligible_for_screening":status=="ELIGIBLE","security_class":cls})
         out.append(row)
     if not out:raise RuntimeError("empty universe")
-    s.put("universe",out);return dict(total=len(out),statuses=dict(Counter(r["status"] for r in out)),sec_checked=len(candidates),sec_failed=sum(not v for v in evidence.values()))
+    s.put("universe",out)
+    result=dict(total=len(out),statuses=dict(Counter(r["status"] for r in out)),sec_checked=len(candidates),sec_failed=sum(not v for v in evidence.values()),classification_version=ELIGIBILITY_VERSION)
+    s.put("jobs/universe-classification",dict(result,status="VERIFIED",cycle=today().isoformat()))
+    return result
 def eligible(s):
     u=s.get("universe")
     if u is None:raise RuntimeError("UNIVERSE required")

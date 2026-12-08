@@ -72,6 +72,10 @@ def due(job,day,ids,session=None,last_session=None):
     return job.get("cycle")!=day.isoformat()
 def run(s,day,budget=48*60):
     release=s.get("jobs/collection-release",{})
+    classification=s.get("jobs/universe-classification",{})
+    if classification.get("classification_version")!=pipeline.ELIGIBILITY_VERSION or classification.get("status")!="VERIFIED":
+        result=pipeline.universe(s)
+        print(json.dumps(dict(stage="universe_reclassification",result=result)),flush=True)
     pilot=s.get("jobs/live100",{})
     if release.get("status")!="RELEASED":
         gate=pilot_gate(pilot)
