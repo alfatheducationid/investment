@@ -1,6 +1,11 @@
 name: TEST
 on:
   workflow_dispatch:
+    inputs:
+      live_pilot:
+        description: Run bounded real data integration pilot
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -20,3 +25,25 @@ jobs:
         run: |
           python -m compileall -q engine tests
           python -m unittest discover -s tests -v
+  live-pilot:
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[live-pilot]')) || (github.event_name == 'workflow_dispatch' && inputs.live_pilot))
+    needs: tests
+    concurrency:
+      group: investment-live-state
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Real-source persistence pilot
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python -m engine.live_pilot

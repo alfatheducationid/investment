@@ -1,16 +1,22 @@
 name: UNIVERSE
-# Planned UTC cadence: 0 23 * * 0. Production schedule intentionally disabled.
+# Planned cadence UTC: 0 23 * * 0. Schedule disabled until production approval.
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Execution mode
+        type: choice
+        options: [fixture, live]
+        default: fixture
 permissions:
   contents: read
 concurrency:
-  group: investment-universe
+  group: investment-live-state
   cancel-in-progress: false
 jobs:
-  development:
+  stage:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,5 +24,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Execute UNIVERSE with isolated offline fixture
+      - name: Offline fixture
+        if: inputs.mode == 'fixture'
         run: python -m engine.smoke universe
+      - name: Live stage
+        if: inputs.mode == 'live'
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python -m engine.supabase_state universe
