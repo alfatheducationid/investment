@@ -67,7 +67,7 @@ def main():
     ciks=sorted({str(r[k]) for r in flagged for k in ("sec_cik","prior_cik") if r.get(k) and str(r[k]).isdigit()},key=int)
     with ThreadPoolExecutor(max_workers=3) as pool:
         results=dict(zip(ciks,pool.map(evidence,ciks)))
-    print(json.dumps(dict(flagged=len(flagged),issuer_requests=len(ciks),issuer_success=sum(not x.get("error") for x in results.values()),issuer_failures=sum(bool(x.get("error")) for x in results.values())),flush=True)
+    print(json.dumps(dict(flagged=len(flagged),issuer_requests=len(ciks),issuer_success=sum(not x.get("error") for x in results.values()),issuer_failures=sum(bool(x.get("error")) for x in results.values()))),flush=True)
     records=[]
     for r in flagged:
         selected=results.get(str(r.get("sec_cik") or r.get("prior_cik")))
