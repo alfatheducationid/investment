@@ -74,6 +74,38 @@ def universe(s):
     result=dict(total=len(out),statuses=dict(Counter(r["status"] for r in out)),sec_checked=len(candidates),sec_failed=sum(not v for v in evidence.values()),classification_version=ELIGIBILITY_VERSION)
     s.put("jobs/universe-classification",dict(result,status="VERIFIED",cycle=today().isoformat()))
     return result
+def ensure_classification(s):
+    previous=s.get("jobs/universe-classification",{})
+    if previous.get("status")=="VERIFIED" and previous.get("classification_version")==ELIGIBILITY_VERSION:
+        return previous
+    published=s.get("jobs/universe-publish",{})
+    if previous.get("status")!="VERIFIED" or previous.get("classification_version")!="eligibility-v2.1" or published.get("status")!="complete":
+        return universe(s)
+    rows=s.get("universe",[])
+    if len(rows)!=published["count"] or len(rows)!=previous["total"]:raise RuntimeError("snapshot coverage mismatch")
+    targets=[r for r in rows if r["status"]=="UNRESOLVED" or (r["status"]=="EXCLUDED" and r.get("reason")=="bundled unit" and re.search(r"\b(?:L\.?\s*P\.?|limited partnership)\b",r.get("company_name",""),re.I))]
+    target_ids={r["id"] for r in targets}
+    evidence={};fail=[]
+    for cik in sorted({r["sec_cik"] for r in targets if r.get("sec_cik")}):
+        try:
+            d=submissions(cik);forms=d.get("filings",{}).get("recent",{}).get("form",[])
+            evidence[cik]=dict(cik=cik,sic=str(d.get("sic") or ""),tickers=d.get("tickers") or [],exchanges=d.get("exchanges") or [],entity_type=d.get("entityType"),recent_forms=sorted(set(forms)),annual_filings=[f for f in forms if f in {"10-K","20-F","40-F","10-K/A","20-F/A","40-F/A"}])
+        except (RuntimeError,ValueError,KeyError,OSError):
+            fail.append(cik)
+    if fail:raise RuntimeError("targeted SEC verification incomplete: "+str(len(fail)))
+    changed=[];out=[]
+    for r in rows:
+        if r["id"] not in target_ids:
+            out.append(r);continue
+        ev=evidence.get(r.get("sec_cik"),{})
+        status,cls,reason=classify(r,ev)
+        if status!=r["status"]:changed.append(dict(ticker=r["ticker"],previous=r["status"],status=status,reason=reason))
+        out.append(dict(r,status=status,classification=cls,reason=reason,classification_version=ELIGIBILITY_VERSION,asset_type="stock" if status=="ELIGIBLE" else cls,sic=ev.get("sic",r.get("sic")),issuer_evidence={"sec_checked":bool(ev),"annual_filing_available":bool(ev.get("annual_filings")),"sec_exchanges":ev.get("exchanges",[]),"recent_forms":ev.get("recent_forms",[])},metadata={"eligible_for_screening":status=="ELIGIBLE","security_class":cls}))
+    if {r["id"] for r in out}!={r["id"] for r in rows}:raise RuntimeError("identity continuity failure")
+    s.put("universe",out)
+    result=dict(total=len(out),statuses=dict(Counter(r["status"] for r in out)),sec_checked=len(evidence),sec_failed=0,classification_version=ELIGIBILITY_VERSION,method="targeted verified v2.1 snapshot",reviewed=len(targets),changes=changed,unresolved=[dict(ticker=r["ticker"],reason=r.get("reason")) for r in out if r["status"]=="UNRESOLVED"])
+    s.put("jobs/universe-classification",dict(result,status="VERIFIED",cycle=today().isoformat()))
+    return result
 def eligible(s):
     u=s.get("universe")
     if u is None:raise RuntimeError("UNIVERSE required")

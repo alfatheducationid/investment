@@ -31,3 +31,15 @@ class Admission(unittest.TestCase):
         self.assertEqual(classify(self.row(name="Some Company Common Stock"),{"recent_forms":["N-2"],"tickers":["AAP"]})[0],"EXCLUDED")
         self.assertEqual(classify(self.row(name="Entergy First Mortgage Bonds, 4.875% Series Due 2066"))[0],"EXCLUDED")
         self.assertEqual(classify(self.row(name="Issuer Depositary Shares"))[0],"UNRESOLVED")
+
+    def test_partnership_units(self):
+        row=self.row("AB","AllianceBernstein Holding L.P.  Units")
+        self.assertEqual(classify(row,{"sic":"6282","tickers":["AB"]})[:2],("ELIGIBLE","partnership_equity"))
+        self.assertEqual(classify(self.row("TESTU","Acquisition Corp. Units, each consisting of shares and warrants"))[0],"EXCLUDED")
+        self.assertEqual(classify(self.row("TESTP","Example L.P. Preferred Units"))[0],"EXCLUDED")
+    def test_preferred_and_depositary_order(self):
+        self.assertEqual(classify(self.row("ATH$A","Athene Holding Depositary Shares representing Preference Share"))[:2],("EXCLUDED","preferred"))
+        self.assertEqual(classify(self.row("IRS","IRSA Global Depositary Shares (Each representing ten shares of Common Stock)"))[:2],("ELIGIBLE","adr_equity"))
+    def test_reit_and_abbreviation(self):
+        self.assertEqual(classify(self.row("GOOD","Gladstone Commercial Corporation - Real Estate Investment Trust"),{"sic":"6519","tickers":["GOOD"]})[:2],("ELIGIBLE","reit_equity"))
+        self.assertEqual(classify(self.row("NEM","Newmont Corporation",sec_name="NEWMONT Corp /DE/"),{"sic":"1040","tickers":["NEM"]})[0],"ELIGIBLE")

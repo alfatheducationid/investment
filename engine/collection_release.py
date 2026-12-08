@@ -30,7 +30,9 @@ def verify(s,pilot,day):
         if not ids.issubset(found):raise RuntimeError(table+" missing summary")
     stocks=pipeline.eligible(s)
     if not ids.issubset(stocks):raise RuntimeError("pilot cohort no longer eligible")
-    sample=sorted(ids)[:3];report=[]
+    sample=sorted(ids)[:3];ab=next((sid for sid in ids if stocks[sid]["ticker"]=="AB"),None)
+    if ab and ab not in sample:sample[-1]=ab
+    report=[]
     for sid in sample:
         r=stocks[sid]
         # Reopen independent state adapter for read-back and source-based replay.
@@ -74,20 +76,28 @@ def run(s,day,budget=48*60):
     release=s.get("jobs/collection-release",{})
     classification=s.get("jobs/universe-classification",{})
     if classification.get("classification_version")!=pipeline.ELIGIBILITY_VERSION or classification.get("status")!="VERIFIED":
-        result=pipeline.universe(s)
+        result=pipeline.ensure_classification(s)
         print(json.dumps(dict(stage="universe_reclassification",result=result)),flush=True)
     pilot=s.get("jobs/live100",{})
-    if release.get("status")!="RELEASED":
+    generation=s.get("jobs/universe-publish",{}).get("generation")
+    if release.get("status")!="RELEASED" or release.get("classification_version")!=pipeline.ELIGIBILITY_VERSION:
         gate=pilot_gate(pilot)
         if gate!="PASS":
             print(json.dumps(dict(status="GATED",reason=gate,attempted=len(pilot.get("results",{})))),flush=True)
             return
-        try:report=verify(s,pilot,day)
+        verification=s.get("jobs/collection-verification",{})
+        try:
+            if verification.get("status")=="PASS" and verification.get("classification_version")==pipeline.ELIGIBILITY_VERSION and verification.get("generation")==generation and verification.get("cohort")==pilot["cohort"] and len(verification.get("report",[]))==3:
+                report=verification["report"]
+                if not set(pilot["cohort"]).issubset(pipeline.eligible(s)):raise RuntimeError("pilot cohort no longer eligible")
+            else:
+                report=verify(s,pilot,day)
+                s.put("jobs/collection-verification",dict(status="PASS",day=day.isoformat(),report=report,classification_version=pipeline.ELIGIBILITY_VERSION,generation=generation,cohort=pilot["cohort"]))
         except (RuntimeError,ValueError,KeyError,OSError) as e:
             s.put("jobs/collection-release",dict(status="BLOCKED",reason=str(e)[:200]))
             raise
         seed(s,pilot)
-        release=dict(status="RELEASED",verified=report,release_day=day.isoformat(),universe_day=day.isoformat(),last_market_session=None)
+        release=dict(status="RELEASED",verified=report,release_day=day.isoformat(),universe_day=day.isoformat(),last_market_session=None,classification_version=pipeline.ELIGIBILITY_VERSION,generation=generation)
         s.put("jobs/collection-release",release)
     deadline=time.monotonic()+budget
     if day-date.fromisoformat(release["universe_day"])>=timedelta(days=7):
