@@ -1,0 +1,147 @@
+"""Database-independent engine. Local atomic state adapter for development only.
+No production scheduling or database writes. One writer per state directory."""
+import argparse, hashlib,json,os,re,tempfile
+from collections import Counter
+from datetime import date,datetime,timedelta,timezone
+from pathlib import Path
+from urllib.parse import quote,urlencode
+from zoneinfo import ZoneInfo
+from .sources import fetch,sec_agent,sec_facts,sec_tickers,yahoo_chart
+from .universe import BASE,directory,reconcile,alias
+from .eligibility import decide
+from .market import normalize_chart
+from .financial import extract_facts,FORMS
+from .history_policy import years_before
+from .incremental import delta,latest_rows,active_rows
+from .news import collect_news
+from .analytics import screen,analyze
+BATCH=100
+def today():return datetime.now(ZoneInfo("America/New_York")).date()
+def digest(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+class State:
+    def __init__(self,root):self.root=Path(root)
+    def path(self,key):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*",key) or ".." in key.split("/"):raise ValueError("invalid state key")
+        return self.root/(key+".json")
+    def get(self,key,default=None):
+        p=self.path(key)
+        return json.loads(p.read_text()) if p.exists() else default
+    def put(self,key,val):
+        p=self.path(key);p.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w",dir=p.parent,delete=False) as f:
+            json.dump(val,f,sort_keys=True,allow_nan=False,separators=(",",":"));f.flush();os.fsync(f.fileno())
+        os.replace(f.name,p)
+def submissions(cik):
+    d=fetch(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json",sec_agent())
+    if int(d.get("cik",-1))!=int(cik):raise ValueError("issuer mismatch")
+    return d
+def filing_ids(d):
+    recent=d.get("filings",{}).get("recent",{})
+    return sorted(set(a for a,f in zip(recent.get("accessionNumber",[]),recent.get("form",[])) if f in FORMS))
+def universe(s):
+    listings=[]
+    for name,flag in (("nasdaqlisted.txt",True),("otherlisted.txt",False)):
+        listings.extend(directory(fetch(BASE+name,"Investment research",json_body=False),flag)[0])
+    old=s.get("universe",[])
+    # Stable security identity is a digest of ticker, exchange, CIK, not ticker alone.
+    old_by_id={r["id"]:r for r in old if r.get("id")}
+    rows=reconcile(listings,sec_tickers(),[r for r in old if r.get("id") and r.get("status")=="ELIGIBLE"])
+    evidence={};out=[]
+    for r in rows:
+        cik=r.get("sec_cik");review=None
+        preliminary=decide(r,None)
+        if preliminary[0]!="EXCLUDED" and r["kind"]=="listing" and cik:
+            if cik not in evidence:
+                try:
+                    d=submissions(cik)
+                    recent=d.get("filings",{}).get("recent",{})
+                    evidence[cik]=dict(cik=cik,sic=str(d.get("sic") or ""),tickers=d.get("tickers") or [],entity_type=d.get("entityType"),annual_filings=[f for f in recent.get("form",[]) if f in {"10-K","20-F","40-F","10-K/A","20-F/A","40-F/A"}])
+                except (ValueError,RuntimeError,KeyError):evidence[cik]={}
+            review={"evidence":{"sec_evidence":[evidence[cik]]}}
+        status,cls,reason=decide(r,review)
+        # Never accept prior-only classification after failed current evidence check for new identities.
+        sid=digest([r["ticker"],r.get("exchange"),cik or r.get("prior_cik")])[:24]
+        if r.get("existing_id") and status=="ELIGIBLE":sid=r["existing_id"]
+        row=dict(r,id=sid,status=status,classification=cls,reason=reason,cik=cik or r.get("prior_cik"),asset_type="stock" if status=="ELIGIBLE" else cls,listing_status="active" if r["kind"]=="listing" else "unresolved",currency="USD",sic=(evidence.get(cik) or {}).get("sic"),metadata={"eligible_for_screening":status=="ELIGIBLE","security_class":cls})
+        out.append(row)
+    if not out:raise RuntimeError("empty universe")
+    s.put("universe",out);return dict(total=len(out),statuses=dict(Counter(r["status"] for r in out)))
+def eligible(s):
+    u=s.get("universe")
+    if u is None:raise RuntimeError("UNIVERSE required")
+    return {r["id"]:r for r in u if r["status"]=="ELIGIBLE"}
+def queue(s,kind,day,ids):
+    ids=sorted(ids);j=s.get("jobs/"+kind,{})
+    if j.get("pending"):return j
+    initial=not j.get("initial_complete")
+    new=sorted(set(ids)-set(j.get("attempted_initial",[])))
+    if initial or new:
+        return dict(mode="initial",pending=new,attempted_initial=j.get("attempted_initial",[]),initial_complete=False,results={},cycle=day)
+    if j.get("cycle")==day:return j
+    return dict(mode="maintenance",pending=ids,attempted_initial=j.get("attempted_initial",[]),initial_complete=True,results={},cycle=day)
+def market(s,r,day):
+    sid=r["id"];k="market/"+sid;old=s.get(k,[])
+    symbol=r["ticker"].replace(".","-")
+    start=years_before(day,5).isoformat()
+    latest=latest_rows("yahoo_daily",old)
+    full=not latest or max(x[0] for x in latest)<(day-timedelta(days=25)).isoformat()
+    def pull(full):
+        if full:p,url=yahoo_chart(symbol,5)
+        else:
+            url="https://query1.finance.yahoo.com/v8/finance/chart/"+quote(symbol,safe="")+"?"+urlencode(dict(range="1mo",interval="1d",events="div,splits"))
+            p=fetch(url,"Investment research",interval=1)
+        n=normalize_chart(p,symbol,url,start)
+        if n["currency"]!="USD":raise ValueError("currency mismatch")
+        rows=active_rows("yahoo_daily",n["rows"],day)
+        if not rows:raise ValueError("no completed daily bars")
+        if n["gap_dates"]:raise ValueError("provider bar gaps")
+        return rows
+    rows=pull(full)
+    if not full and any((x["dividends"] or x["split_factor"]!=1) and (x["price_date"],) not in latest for x in rows):rows=pull(True)
+    changes=delta("yahoo_daily",rows,old)
+    s.put(k,active_rows("yahoo_daily",old+changes,day))
+    return dict(new=len(changes),last=rows[-1]["price_date"])
+def financial(s,r,day):
+    sid=r["id"];k="financial/"+sid;cik=r.get("cik")
+    if not cik:raise ValueError("CIK missing")
+    old=s.get(k,[]);fkey="filings/"+sid;prior=s.get(fkey,[])
+    current=filing_ids(submissions(cik))
+    if old and current and set(current).issubset(prior):
+        s.put(k,active_rows("sec_facts",old,day));return dict(new=0,filing_changed=False)
+    payload,url=sec_facts(cik)
+    rows=extract_facts(payload,url,years_before(day,5).isoformat(),day.isoformat())["facts"]
+    if not rows:raise ValueError("no usable SEC facts")
+    unique={}
+    for x in rows:
+        from .incremental import key,clean
+        kx=key("sec_facts",x)
+        if kx in unique and clean(unique[kx])!=clean(x):raise ValueError("conflicting facts")
+        unique[kx]=x
+    changes=delta("sec_facts",list(unique.values()),old)
+    s.put(k,active_rows("sec_facts",old+changes,day))
+    s.put(fkey,sorted(set(prior)|set(current)))
+    return dict(new=len(changes),filing_changed=True)
+def batch(s,kind,day,fn):
+    stocks=eligible(s);j=queue(s,kind,day.isoformat(),stocks)
+    s.put("jobs/"+kind,j)
+    for sid in list(j["pending"][:BATCH]):
+        try:
+            if sid not in stocks:result={"status":"SKIPPED","reason":"no longer eligible"}
+            else:result=dict(fn(s,stocks[sid],day),status="OK")
+        except (ValueError,RuntimeError,KeyError,OSError) as e:result={"status":"FAILED","reason":str(e)[:160]}
+        j["results"][sid]=result;j["pending"].remove(sid)
+        if j["mode"]=="initial":j["attempted_initial"]=sorted(set(j["attempted_initial"]+[sid]))
+        if not j["pending"]:j["initial_complete"]=set(stocks).issubset(j["attempted_initial"])
+        s.put("jobs/"+kind,j)
+    return dict(mode=j["mode"],pending=len(j["pending"]),initial_complete=j["initial_complete"],results=dict(Counter(x["status"] for x in j["results"].values())))
+def main():
+    p=argparse.ArgumentParser();p.add_argument("stage",choices=["universe","collect-market","collect-financial","collect-news","screen","analyze"]);p.add_argument("--state-dir",required=True);a=p.parse_args()
+    s=State(a.state_dir);day=today()
+    if a.stage=="universe":result=universe(s)
+    elif a.stage=="collect-market":result=batch(s,a.stage,day,market)
+    elif a.stage=="collect-financial":result=batch(s,a.stage,day,financial)
+    elif a.stage=="collect-news":result=batch(s,a.stage,day,collect_news)
+    elif a.stage=="screen":result=screen(s,day)
+    else:result=analyze(s,day)
+    print(json.dumps(result,sort_keys=True))
+if __name__=="__main__":main()

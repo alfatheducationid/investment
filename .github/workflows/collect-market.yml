@@ -1,7 +1,5 @@
 name: COLLECT MARKET
-# Planned schedule (UTC): '0 * * * *'
-# 100 ticker hourly initial backfill; trading-day maintenance after market close
-# Database was reset. Do not enable schedule or write jobs until schema and engine are ready.
+# Planned UTC cadence: 0 * * * *. Production schedule intentionally disabled.
 on:
   workflow_dispatch:
 permissions:
@@ -10,11 +8,18 @@ concurrency:
   group: investment-collect-market
   cancel-in-progress: false
 jobs:
-  readiness:
+  development:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Check deployment readiness
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate engine and stage contract
         run: |
-          echo "BLOCKED: COLLECT MARKET requires the new database schema and production engine."
-          echo "100 ticker hourly initial backfill; trading-day maintenance after market close"
-          exit 1
+          python -m engine.pipeline --help
+          python -m unittest discover -s tests -v
+          echo "COLLECT MARKET: offline validation only; durable state adapter and production scheduling pending."

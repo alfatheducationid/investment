@@ -1,0 +1,25 @@
+name: COLLECT NEWS
+# Planned UTC cadence: 20 23 * * *. Production schedule intentionally disabled.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: investment-collect-news
+  cancel-in-progress: false
+jobs:
+  development:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate engine and stage contract
+        run: |
+          python -m engine.pipeline --help
+          python -m unittest discover -s tests -v
+          echo "COLLECT NEWS: offline validation only; durable state adapter and production scheduling pending."

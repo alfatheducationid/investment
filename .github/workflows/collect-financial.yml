@@ -1,7 +1,5 @@
 name: COLLECT FINANCIAL
-# Planned schedule (UTC): '10 * * * *'
-# 100 ticker hourly initial backfill; daily new-filing maintenance
-# Database was reset. Do not enable schedule or write jobs until schema and engine are ready.
+# Planned UTC cadence: 10 * * * *. Production schedule intentionally disabled.
 on:
   workflow_dispatch:
 permissions:
@@ -10,11 +8,18 @@ concurrency:
   group: investment-collect-financial
   cancel-in-progress: false
 jobs:
-  readiness:
+  development:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Check deployment readiness
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate engine and stage contract
         run: |
-          echo "BLOCKED: COLLECT FINANCIAL requires the new database schema and production engine."
-          echo "100 ticker hourly initial backfill; daily new-filing maintenance"
-          exit 1
+          python -m engine.pipeline --help
+          python -m unittest discover -s tests -v
+          echo "COLLECT FINANCIAL: offline validation only; durable state adapter and production scheduling pending."

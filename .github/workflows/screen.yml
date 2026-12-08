@@ -1,7 +1,5 @@
 name: SCREEN
-# Planned schedule (UTC): '0 1 * * *'
-# Daily scoring and ranking after initial collection
-# Database was reset. Do not enable schedule or write jobs until schema and engine are ready.
+# Planned UTC cadence: 0 1 * * *. Production schedule intentionally disabled.
 on:
   workflow_dispatch:
 permissions:
@@ -10,11 +8,18 @@ concurrency:
   group: investment-screen
   cancel-in-progress: false
 jobs:
-  readiness:
+  development:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Check deployment readiness
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate engine and stage contract
         run: |
-          echo "BLOCKED: SCREEN requires the new database schema and production engine."
-          echo "Daily scoring and ranking after initial collection"
-          exit 1
+          python -m engine.pipeline --help
+          python -m unittest discover -s tests -v
+          echo "SCREEN: offline validation only; durable state adapter and production scheduling pending."

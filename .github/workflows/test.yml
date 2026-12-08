@@ -2,7 +2,7 @@ name: TEST
 on:
   workflow_dispatch:
   push:
-    branches: [main, automation-engine]
+    branches: [main]
   pull_request:
 permissions:
   contents: read
@@ -12,7 +12,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref == 'refs/heads/main' && '33670a7d32105b80e7ca326c8b2fd83ced5a8ecd' || github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
