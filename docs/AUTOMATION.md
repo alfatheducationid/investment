@@ -1,0 +1,8 @@
+# Automation engine (development, schema pending)
+Five-year market and financial windows; 90-day news retention, available RSS only. No source guarantees full historical news.
+Seven workflows: universe weekly; market and financial hourly initial batches of 100 then trading-day and daily filing maintenance respectively; news daily; screen trading-day or material filing; analyze daily; test on changes.
+Production schedules deliberately disabled. Local JSON state adapter supports durable checkpoints only when the directory is retained. GitHub hosted runner state is ephemeral; database adapter must be implemented at integration. Manual workflows run stage tests, not live production. No private data or state artifacts uploaded.
+Universe reuses listing/SEC decision logic; first refresh requires evidence for new issuers. Missing or blocked data is reported, never guessed.
+Financial collection preserves filing versions, compares recent accession IDs before fetching facts. Initial attempted coverage does not mean valid coverage. Daily queue execution, trading calendars, retry scheduling, full-news provider coverage, portfolio input integration and durable production persistence remain to integrate.
+Screening computes annual comparable facts and seven technical metrics. Specialist fields and unmapped IFRS or quarter/TTM data stay missing; no invented values. Non-monotonic technical curves must be verified against approved definitions before ranks can be issued. Valuation requires issuer-specific scenario inputs; model builder and source-backed news thesis assessment are not automated yet.
+Master KB unchanged. User-approved operational overrides: five-year financial and market history, split collectors, 90-day news.
