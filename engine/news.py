@@ -21,6 +21,8 @@ def parse_feed(xml,day):
 def collect_news(s,r,day):
     k="news/"+r["id"];old=s.get(k,[])
     url="https://feeds.finance.yahoo.com/rss/2.0/headline?"+urlencode(dict(s=r["ticker"].replace(".","-"),region="US",lang="en-US"))
+    old=[x for x in old if x["published"][:10]>=(day-timedelta(days=89)).isoformat()]
+    s.put(k,old)
     try:rows=parse_feed(fetch(url,"Investment research",json_body=False,interval=1),day)
     except ET.ParseError as e:raise ValueError("invalid RSS response") from e
     merged={x["id"]:x for x in old if x["published"][:10]>=(day-timedelta(days=89)).isoformat()}

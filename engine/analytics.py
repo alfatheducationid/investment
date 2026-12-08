@@ -65,6 +65,7 @@ def fundamentals(facts):
 def technical(rows):
     r=sorted(latest_rows("yahoo_daily",rows).values(),key=lambda x:x["price_date"])
     if len(r)<201 or any(x.get("adjusted_close") is None for x in r[-201:]):return {}
+    r=r[-201:]
     p=[x["adjusted_close"] for x in r];last=p[-1]
     changes=[b-a for a,b in zip(p,p[1:])]
     g=mean(max(x,0) for x in changes[:14]);l=mean(max(-x,0) for x in changes[:14])

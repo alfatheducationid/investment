@@ -1,6 +1,6 @@
 """Database-independent engine. Local atomic state adapter for development only.
 No production scheduling or database writes. One writer per state directory."""
-import argparse, hashlib,json,os,re,tempfile
+import argparse, hashlib,json,os,re,tempfile,time
 from collections import Counter
 from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
@@ -94,10 +94,11 @@ def market(s,r,day):
         if n["currency"]!="USD":raise ValueError("currency mismatch")
         rows=active_rows("yahoo_daily",n["rows"],day)
         if not rows:raise ValueError("no completed daily bars")
+        if rows[-1]["price_date"]<(day-timedelta(days=7)).isoformat():raise ValueError("stale completed daily bars")
         if n["gap_dates"]:raise ValueError("provider bar gaps")
         return rows
     rows=pull(full)
-    if not full and any((x["dividends"] or x["split_factor"]!=1) and (x["price_date"],) not in latest for x in rows):rows=pull(True)
+    if not full and any((x["dividends"],x["split_factor"])!=(latest.get((x["price_date"],),{}).get("dividends",0),latest.get((x["price_date"],),{}).get("split_factor",1)) for x in rows):rows=pull(True)
     changes=delta("yahoo_daily",rows,old)
     s.put(k,active_rows("yahoo_daily",old+changes,day))
     return dict(new=len(changes),last=rows[-1]["price_date"])
@@ -121,8 +122,10 @@ def financial(s,r,day):
     s.put(k,active_rows("sec_facts",old+changes,day))
     s.put(fkey,sorted(set(prior)|set(current)))
     return dict(new=len(changes),filing_changed=True)
-def batch(s,kind,day,fn):
-    stocks=eligible(s);j=queue(s,kind,day.isoformat(),stocks)
+def batch(s,kind,day,fn,stocks=None):
+    stocks=eligible(s) if stocks is None else stocks
+    j=queue(s,kind,day.isoformat(),stocks)
+    if not j["pending"] and j["mode"]=="initial":j["initial_complete"]=set(stocks).issubset(j["attempted_initial"])
     s.put("jobs/"+kind,j)
     for sid in list(j["pending"][:BATCH]):
         try:
@@ -133,14 +136,35 @@ def batch(s,kind,day,fn):
         if j["mode"]=="initial":j["attempted_initial"]=sorted(set(j["attempted_initial"]+[sid]))
         if not j["pending"]:j["initial_complete"]=set(stocks).issubset(j["attempted_initial"])
         s.put("jobs/"+kind,j)
-    return dict(mode=j["mode"],pending=len(j["pending"]),initial_complete=j["initial_complete"],results=dict(Counter(x["status"] for x in j["results"].values())))
+    return dict(mode=j["mode"],pending=len(j["pending"]),initial_complete=j["initial_complete"],results=dict(Counter(x["status"] for x in j["results"].values())),failed=[sid for sid,x in j["results"].items() if x["status"]=="FAILED"])
+def news_universe(s):
+    stocks=eligible(s)
+    extra=set(s.get("holdings",[]))|set(s.get("watchlist",[]))
+    for r in s.get("universe",[]):
+        if r["id"] in extra and r.get("ticker") and r.get("listing_status")=="active":stocks[r["id"]]=r
+    for r in s.get("portfolio_securities",[]):
+        if r["id"] in extra and r.get("ticker"):stocks.setdefault(r["id"],r)
+    missing=extra-set(stocks)
+    return stocks,sorted(missing)
+def run_collection(s,kind,day,fn,*,time_budget=5*3600):
+    stocks,unmapped=news_universe(s) if kind=="collect-news" else (eligible(s),[])
+    deadline=time.monotonic()+time_budget
+    result=batch(s,kind,day,fn,stocks)
+    # Initial market and financial backfill: exactly one 100-name batch per
+    # invocation. Maintenance and daily news drain all pending batches.
+    if kind=="collect-news" or result["mode"]=="maintenance":
+        while result["pending"] and time.monotonic()<deadline:
+            result=batch(s,kind,day,fn,stocks)
+    result["unmapped_portfolio_ids"]=unmapped
+    result["checkpoint_saved"]=True
+    return result
 def main():
     p=argparse.ArgumentParser();p.add_argument("stage",choices=["universe","collect-market","collect-financial","collect-news","screen","analyze"]);p.add_argument("--state-dir",required=True);a=p.parse_args()
     s=State(a.state_dir);day=today()
     if a.stage=="universe":result=universe(s)
-    elif a.stage=="collect-market":result=batch(s,a.stage,day,market)
-    elif a.stage=="collect-financial":result=batch(s,a.stage,day,financial)
-    elif a.stage=="collect-news":result=batch(s,a.stage,day,collect_news)
+    elif a.stage=="collect-market":result=run_collection(s,a.stage,day,market)
+    elif a.stage=="collect-financial":result=run_collection(s,a.stage,day,financial)
+    elif a.stage=="collect-news":result=run_collection(s,a.stage,day,collect_news)
     elif a.stage=="screen":result=screen(s,day)
     else:result=analyze(s,day)
     print(json.dumps(result,sort_keys=True))
