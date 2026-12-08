@@ -17,14 +17,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '4400d9796734a12500c54ad842bb7f45fa6040a0'
+          ref: 'f7b44d6476d1b06cc97f78a2d908c3be68f01d50'
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Offline tests
         run: python -m unittest discover -s tests -v
-      - name: Live five-year ingestion validation (manual runs persist)
+      - name: Live five-year ingestion validation (manual runs use private storage)
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -32,7 +32,7 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            python -m engine.ingestion --ticker AAPL --commit
+            python -m engine.object_storage --ticker AAPL
           else
             python -m engine.ingestion --ticker AAPL
           fi
