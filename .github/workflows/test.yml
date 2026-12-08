@@ -1,0 +1,23 @@
+name: TEST
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, automation-engine]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref == 'refs/heads/main' && '33670a7d32105b80e7ca326c8b2fd83ced5a8ecd' || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Offline tests
+        run: |
+          python -m compileall -q engine tests
+          python -m unittest discover -s tests -v

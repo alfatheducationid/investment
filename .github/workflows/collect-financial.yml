@@ -1,0 +1,20 @@
+name: COLLECT FINANCIAL
+# Planned schedule (UTC): '10 * * * *'
+# 100 ticker hourly initial backfill; daily new-filing maintenance
+# Database was reset. Do not enable schedule or write jobs until schema and engine are ready.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: investment-collect-financial
+  cancel-in-progress: false
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployment readiness
+        run: |
+          echo "BLOCKED: COLLECT FINANCIAL requires the new database schema and production engine."
+          echo "100 ticker hourly initial backfill; daily new-filing maintenance"
+          exit 1

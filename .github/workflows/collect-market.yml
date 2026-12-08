@@ -1,0 +1,20 @@
+name: COLLECT MARKET
+# Planned schedule (UTC): '0 * * * *'
+# 100 ticker hourly initial backfill; trading-day maintenance after market close
+# Database was reset. Do not enable schedule or write jobs until schema and engine are ready.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: investment-collect-market
+  cancel-in-progress: false
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployment readiness
+        run: |
+          echo "BLOCKED: COLLECT MARKET requires the new database schema and production engine."
+          echo "100 ticker hourly initial backfill; trading-day maintenance after market close"
+          exit 1

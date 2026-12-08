@@ -1,0 +1,20 @@
+name: UNIVERSE
+# Planned schedule (UTC): '0 23 * * 0'
+# Weekly full listing refresh and classification
+# Database was reset. Do not enable schedule or write jobs until schema and engine are ready.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: investment-universe
+  cancel-in-progress: false
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployment readiness
+        run: |
+          echo "BLOCKED: UNIVERSE requires the new database schema and production engine."
+          echo "Weekly full listing refresh and classification"
+          exit 1

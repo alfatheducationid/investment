@@ -1,0 +1,20 @@
+name: ANALYZE
+# Planned schedule (UTC): '0 2 * * *'
+# Daily valuation and news after completed screening
+# Database was reset. Do not enable schedule or write jobs until schema and engine are ready.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: investment-analyze
+  cancel-in-progress: false
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployment readiness
+        run: |
+          echo "BLOCKED: ANALYZE requires the new database schema and production engine."
+          echo "Daily valuation and news after completed screening"
+          exit 1
