@@ -9,6 +9,7 @@ from urllib.parse import urlencode,quote
 from .sources import fetch,sec_facts
 from .market import normalize_chart
 from .financial import extract_facts
+from .history_policy import MARKET_HISTORY_YEARS, FINANCIAL_HISTORY_YEARS, years_before, market_window
 
 URL="https://thmeewgzybmjwtsoimbp.supabase.co"
 ALLOWED={"stocks","market_data","market_history_archive","ingestion_raw_batches"}
@@ -78,17 +79,18 @@ def collect(ticker,store):
     stock=stocks[0]; sid=stock["id"]
     if not stock["cik"]: raise ValueError("missing CIK")
     today=datetime.now(ZoneInfo("America/New_York")).date()
-    earliest=today.replace(year=today.year-10,day=min(today.day,28))
-    url="https://query1.finance.yahoo.com/v8/finance/chart/"+quote(ticker,safe="")+"?range=10y&interval=1d&events=div%2Csplits"
+    earliest=years_before(today,MARKET_HISTORY_YEARS)
+    financial_start=years_before(today,FINANCIAL_HISTORY_YEARS)
+    url="https://query1.finance.yahoo.com/v8/finance/chart/"+quote(ticker,safe="")+f"?range={MARKET_HISTORY_YEARS}y&interval=1d&events=div%2Csplits"
     report=normalize_chart(fetch(url,"Investment research",interval=1.0),ticker,url,earliest.isoformat())
     if report["currency"]!=stock["currency"]: raise ValueError("currency mismatch")
     # Exclude today's potentially unfinished session. Provider adjustments retained.
-    market=[r for r in report["rows"] if r["price_date"]<today.isoformat()]
+    market=market_window(report["rows"],today)
     if not market or report["gap_dates"]: raise ValueError("market data incomplete")
-    if ticker=="AAPL" and (len(market)<2300 or date.fromisoformat(market[0]["price_date"])>earliest+timedelta(days=14) or date.fromisoformat(market[-1]["price_date"])<today-timedelta(days=7)):
+    if ticker=="AAPL" and (len(market)<1150 or date.fromisoformat(market[0]["price_date"])>earliest+timedelta(days=14) or date.fromisoformat(market[-1]["price_date"])<today-timedelta(days=7)):
         raise ValueError("AAPL historical coverage gate failed")
     payload,sec_url=sec_facts(stock["cik"])
-    fin=extract_facts(payload,sec_url,earliest.isoformat(),today.isoformat())
+    fin=extract_facts(payload,sec_url,financial_start.isoformat(),today.isoformat())
     facts=fin["facts"]
     if not facts: raise ValueError("empty SEC facts")
     if ticker=="AAPL" and not {"NetIncomeLoss","Assets"}.issubset({f["tag"] for f in facts}): raise ValueError("missing SEC core tags")
