@@ -1,0 +1,41 @@
+name: Reset investment storage
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/reset-storage.yml']
+permissions:
+  contents: read
+concurrency:
+  group: investment-raw-storage
+  cancel-in-progress: false
+jobs:
+  reset:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Empty and remove investment bucket through Storage API
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request,urllib.error
+          url=(os.environ.get("SUPABASE_URL") or "https://thmeewgzybmjwtsoimbp.supabase.co").rstrip("/")
+          if url!="https://thmeewgzybmjwtsoimbp.supabase.co":raise SystemExit("Unexpected project")
+          key=os.environ.get("SUPABASE_SECRET_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+          if not key:raise SystemExit("Missing credentials")
+          headers={"apikey":key,"Content-Type":"application/json"}
+          if not key.startswith("sb_secret_"):headers["Authorization"]="Bearer "+key
+          def call(path,method="GET"):
+              req=urllib.request.Request(url+"/storage/v1/"+path,headers=headers,method=method,data=b"{}" if method=="POST" else None)
+              with urllib.request.urlopen(req,timeout=60) as res:return json.loads(res.read())
+          bucket="investment-raw-private"
+          buckets=call("bucket")
+          if any(b["id"]==bucket for b in buckets):
+              call("bucket/"+bucket+"/empty","POST")
+              call("bucket/"+bucket,"DELETE")
+          remaining=call("bucket")
+          if any(b["id"]==bucket for b in remaining):raise SystemExit("Bucket remains")
+          print("Verified: investment bucket removed")
+          PY
