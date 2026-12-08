@@ -8,6 +8,7 @@ from .valuation import dcf,margin_of_safety
 from .incremental import latest_rows
 from .normalization import normalize
 from .catalysts import triage
+from .technical_challenger import ordered,features,score_cohort
 PROFILES={
 "general":dict(revenue_growth=20,net_income_growth=15,operating_margin=25,roe=20,debt_equity=20),
 "growth":dict(revenue_growth=30,net_income_growth=10,operating_margin=25,roe=20,debt_equity=10,fcf_margin=5),
@@ -96,9 +97,10 @@ def screen(s,day):
     for name in ("collect-market","collect-financial"):
         j=s.get("jobs/"+name,{})
         if not j.get("initial_complete"):raise RuntimeError("initial collection not attempted for full universe")
-    data=[]
+    data=[]; challenger_inputs=[]
     for sid,r in stocks.items():
-        f=fundamentals(s.get("financial/"+sid,[]));t=technical(s.get("market/"+sid,[]))
+        f=fundamentals(s.get("financial/"+sid,[]));market=s.get("market/"+sid,[]);t=technical(market)
+        challenger_inputs.append(dict(stock_id=sid,sic=r.get("sic"),sector=r.get("sector"),features=features(ordered(market))))
         data.append(dict(stock_id=sid,ticker=r["ticker"],sic=str(r.get("sic") or ""),sector=r.get("sector"),profile=profile(r),fundamental_metrics=f,technical_metrics=t))
     groups=defaultdict(list)
     for r in data:
@@ -128,6 +130,8 @@ def screen(s,day):
         ts=weighted(tech,TECH,minimum=7,shrink=False)
         F,T=fs["score"],ts["score"]
         r.update(fundamental=fs,technical=ts,weights=weights,fundamental_components=comp,technical_components=tech,core=.8*F+.2*T if F is not None and T is not None else None,tactical=.3*F+.7*T if F is not None and T is not None else None,status="scored_provisional" if F is not None and T is not None else "insufficient_data_or_rules")
+    challenger=score_cohort(challenger_inputs)
+    for r in data:r["technical_challenger"]=challenger[r["stock_id"]]
     rank(data);s.put("screening/"+day.isoformat(),data);s.put("screening/latest",data)
     s.put("jobs/screen",dict(initial_complete=True,cycle=day.isoformat(),attempted=len(data)))
     return dict(attempted=len(data),ranked=sum(r["core"] is not None for r in data))
