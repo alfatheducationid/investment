@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: investment-live-state
+  group: investment-research-manual
   cancel-in-progress: false
 jobs:
   stage:
@@ -34,4 +34,6 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python -m engine.supabase_state screen
+        run: |
+          echo "Production screen is disabled until research release is approved."
+          exit 1

@@ -1,47 +1,46 @@
 name: UNIVERSE
-# Hourly readiness gate; production collection only after verified live100 and incremental replay.
+# Weekly universe refresh only.
 on:
   schedule:
-    - cron: '17 * * * *'
+    - cron: '13 0 * * 0'
   workflow_dispatch:
-    inputs:
-      mode:
-        description: Execution mode
-        type: choice
-        options: [fixture, live]
-        default: fixture
 permissions:
   contents: read
+  actions: read
 concurrency:
-  group: investment-live-state
+  group: investment-sec-production
   cancel-in-progress: false
 jobs:
   stage:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
+      - name: Legacy writer cutover guard
+        id: cutover
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48060876179" --jq .status)
+          if [[ "$status" == "completed" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Legacy collection is still active. Scheduled production will resume after it completes."
+          fi
       - uses: actions/checkout@v4
+        if: steps.cutover.outputs.ready == 'true'
         with:
+          ref: main
           persist-credentials: false
       - uses: actions/setup-python@v5
+        if: steps.cutover.outputs.ready == 'true'
         with:
           python-version: '3.12'
-      - name: Offline fixture
-        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'fixture'
-        run: python -m engine.smoke universe
-      - name: Live stage
-        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'live'
+      - name: Production universe
+        if: steps.cutover.outputs.ready == 'true'
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python -m engine.supabase_state universe
-      - name: Conditional data automation
-        if: github.event_name == 'schedule'
-        env:
-          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python -m engine.collection_release
+        run: python -m engine.production universe

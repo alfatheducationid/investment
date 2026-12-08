@@ -1,37 +1,51 @@
 name: COLLECT FINANCIAL
-# Planned cadence UTC: 10 * * * *. Schedule disabled until production approval.
+# Independent production collector; direct 1,000 ticker initial batch.
 on:
+  schedule:
+    - cron: '27 * * * *'
   workflow_dispatch:
-    inputs:
-      mode:
-        description: Execution mode
-        type: choice
-        options: [fixture, live]
-        default: fixture
+  workflow_run:
+    workflows: [TEST]
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
+  actions: read
 concurrency:
-  group: investment-live-state
+  group: investment-sec-production
   cancel-in-progress: false
 jobs:
   stage:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.id == 48060876179 || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && contains(github.event.workflow_run.head_commit.message, '[production-cutover]'))
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
+      - name: Legacy writer cutover guard
+        id: cutover
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48060876179" --jq .status)
+          if [[ "$status" == "completed" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Legacy collection is still active. Scheduled production will resume after it completes."
+          fi
       - uses: actions/checkout@v4
+        if: steps.cutover.outputs.ready == 'true'
         with:
+          ref: main
           persist-credentials: false
       - uses: actions/setup-python@v5
+        if: steps.cutover.outputs.ready == 'true'
         with:
           python-version: '3.12'
-      - name: Offline fixture
-        if: inputs.mode == 'fixture'
-        run: python -m engine.smoke collect-financial
-      - name: Live stage
-        if: inputs.mode == 'live'
+      - name: Production collect-financial
+        if: steps.cutover.outputs.ready == 'true'
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python -m engine.supabase_state collect-financial
+        run: python -m engine.production collect-financial

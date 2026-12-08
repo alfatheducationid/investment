@@ -1,11 +1,6 @@
 name: TEST
 on:
   workflow_dispatch:
-    inputs:
-      live_pilot:
-        description: Run bounded real data integration pilot
-        type: boolean
-        default: false
   push:
     branches: [main]
   pull_request:
@@ -25,76 +20,3 @@ jobs:
         run: |
           python -m compileall -q engine tests
           python -m unittest discover -s tests -v
-  live-pilot:
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && (contains(github.event.head_commit.message, '[live-pilot]') || contains(github.event.head_commit.message, '[live100]'))) || (github.event_name == 'workflow_dispatch' && inputs.live_pilot))
-    needs: tests
-    concurrency:
-      group: investment-live-state
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Real-source persistence pilot
-        env:
-          RUN_LIVE100: ${{ contains(github.event.head_commit.message, '[live100]') }}
-          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: |
-          if [[ "$RUN_LIVE100" == "true" ]]; then
-            python -m engine.live100
-          else
-            python -m engine.live_pilot
-          fi
-
-  technical-backtest:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[technical-backtest]')
-    needs: tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Exploratory technical backtest
-        env:
-          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-        run: python -m engine.technical_backtest
-
-  universe-v2:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && (contains(github.event.head_commit.message, '[universe-v2]') || contains(github.event.head_commit.message, '[collection-resume]') || contains(github.event.head_commit.message, '[collection-1000]'))
-    needs: tests
-    concurrency:
-      group: investment-live-state
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Resume collection or reclassify universe
-        env:
-          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: |
-          if [[ "${{ contains(github.event.head_commit.message, '[collection-1000]') }}" == "true" ]]; then
-            python -m engine.collection_release
-          else
-            python -m engine.collection_pilot_resume
-          fi

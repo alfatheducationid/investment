@@ -5,7 +5,7 @@ import json
 from collections import Counter
 from . import pipeline
 from .supabase_state import SupabaseState
-from .collection_release import pilot_gate,verify,run
+from .collection_release import pilot_gate,verify
 def main():
     s=SupabaseState("universe");day=pipeline.today()
     classification=s.get("jobs/universe-classification",{})
@@ -35,6 +35,4 @@ def main():
     generation=s.get("jobs/universe-publish",{})["generation"]
     s.put("jobs/collection-verification",dict(status="PASS",day=day.isoformat(),report=report,classification_version=pipeline.ELIGIBILITY_VERSION,generation=generation,cohort=p["cohort"]))
     print(json.dumps(dict(incremental_verification="PASS",sample=len(report))),flush=True)
-    # Release and start the first production batch in the same existing TEST job.
-    run(s,day,budget=48*60)
 if __name__=="__main__":main()
