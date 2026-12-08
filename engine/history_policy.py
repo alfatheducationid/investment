@@ -2,7 +2,7 @@
 from datetime import date
 
 MARKET_HISTORY_YEARS = 5
-FINANCIAL_HISTORY_YEARS = 10
+FINANCIAL_HISTORY_YEARS = 5
 
 def years_before(day, years):
     try:
