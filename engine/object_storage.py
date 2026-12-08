@@ -1,5 +1,5 @@
 """Private content-addressed raw storage pilot. No mutation of legacy rows."""
-import argparse,base64,gzip,hashlib,json,os
+import argparse,base64,gzip,hashlib,json,os,re
 from collections import defaultdict
 from urllib.parse import urlencode,quote
 from urllib.request import Request,urlopen
@@ -71,7 +71,8 @@ def persist(store,manifest,blob):
     return uploaded,len(inserted)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--ticker",default="AAPL",choices=["AAPL","MSFT","TSM","VOO"]);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("--ticker",required=True);a=p.parse_args()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9.\-]{0,14}",a.ticker):p.error("invalid ticker")
     store=Storage()
     batches,_=collect(a.ticker,store)
     objects=list(consolidate(batches[0]["stock_id"],batches))
