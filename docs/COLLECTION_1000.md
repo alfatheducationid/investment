@@ -1,0 +1,2 @@
+# Collection batch size 1,000
+User-directed initial batch limit is 1,000 tickers per collector per run, not 100-name sub-batches. The existing hourly coordinator keeps the writer lock and source throttling. During initial backfill it can use up to five hours with deadline checks per ticker; actual completed counts depend on source response and persistence latency. No reset, no pilot replay, no new workflow or table. Push marker `[collection-1000]` starts the existing TEST universe job directly in collection-release mode. No Master KB file edits.

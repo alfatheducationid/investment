@@ -1,18 +1,26 @@
 import unittest,tempfile
 from datetime import date
-from engine.pipeline import State,batch,run_collection
+from engine.pipeline import State,batch,run_collection,BATCH
 from engine.analytics import percentile,PROFILES,value_model
 from engine.news import parse_feed
 class PipelineTests(unittest.TestCase):
     def test_checkpoint(self):
         with tempfile.TemporaryDirectory() as d:
             s=State(d);day=date(2026,12,8)
-            s.put("universe",[dict(id=str(i),status="ELIGIBLE") for i in range(237)])
-            fn=lambda s,r,day:{"id":r["id"]}
-            self.assertEqual(batch(s,"collect-market",day,fn)["pending"],137)
-            self.assertEqual(batch(State(d),"collect-market",day,fn)["pending"],37)
-            self.assertTrue(batch(State(d),"collect-market",day,fn)["initial_complete"])
-            self.assertEqual(len(s.get("jobs/collect-market")["attempted_initial"]),237)
+            self.assertEqual(BATCH,1000)
+            s.put("universe",[dict(id=str(i),status="ELIGIBLE") for i in range(1237)])
+            seen=[]
+            def fn(s,r,day):
+                seen.append(r["id"]);return {"id":r["id"]}
+            first=batch(s,"collect-market",day,fn)
+            self.assertEqual(first["pending"],237)
+            self.assertEqual(first["processed"],1000)
+            second=batch(State(d),"collect-market",day,fn)
+            self.assertTrue(second["initial_complete"])
+            self.assertEqual(second["processed"],237)
+            self.assertEqual(len(set(seen)),1237)
+            self.assertEqual(len(seen),1237)
+            self.assertEqual(len(s.get("jobs/collect-market")["attempted_initial"]),1237)
     def test_maintenance_drains_full_universe(self):
         with tempfile.TemporaryDirectory() as d:
             s=State(d);day=date(2026,12,8)

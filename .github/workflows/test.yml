@@ -72,7 +72,7 @@ jobs:
         run: python -m engine.technical_backtest
 
   universe-v2:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && (contains(github.event.head_commit.message, '[universe-v2]') || contains(github.event.head_commit.message, '[collection-resume]'))
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && (contains(github.event.head_commit.message, '[universe-v2]') || contains(github.event.head_commit.message, '[collection-resume]') || contains(github.event.head_commit.message, '[collection-1000]'))
     needs: tests
     concurrency:
       group: investment-live-state
@@ -86,10 +86,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Reclassify full live universe
+      - name: Resume collection or reclassify universe
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python -m engine.collection_pilot_resume
+        run: |
+          if [[ "${{ contains(github.event.head_commit.message, '[collection-1000]') }}" == "true" ]]; then
+            python -m engine.collection_release
+          else
+            python -m engine.collection_pilot_resume
+          fi

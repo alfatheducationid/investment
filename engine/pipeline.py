@@ -16,7 +16,7 @@ from .history_policy import years_before
 from .incremental import delta,latest_rows,active_rows
 from .news import collect_news
 from .analytics import screen,analyze
-BATCH=100
+BATCH=1000
 def today():return datetime.now(ZoneInfo("America/New_York")).date()
 def digest(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 class State:
@@ -162,12 +162,14 @@ def financial(s,r,day):
     s.put(k,active_rows("sec_facts",old+changes,day))
     s.put(fkey,sorted(set(prior)|set(current)))
     return dict(new=len(changes),filing_changed=True)
-def batch(s,kind,day,fn,stocks=None):
+def batch(s,kind,day,fn,stocks=None,*,deadline=None):
     stocks=eligible(s) if stocks is None else stocks
     j=queue(s,kind,day.isoformat(),stocks)
     if not j["pending"] and j["mode"]=="initial":j["initial_complete"]=set(stocks).issubset(j["attempted_initial"])
     s.put("jobs/"+kind,j)
+    processed=0
     for sid in list(j["pending"][:BATCH]):
+        if deadline is not None and time.monotonic()>=deadline:break
         try:
             if sid not in stocks:result={"status":"SKIPPED","reason":"no longer eligible"}
             else:result=dict(fn(s,stocks[sid],day),status="OK")
@@ -176,7 +178,8 @@ def batch(s,kind,day,fn,stocks=None):
         if j["mode"]=="initial":j["attempted_initial"]=sorted(set(j["attempted_initial"]+[sid]))
         if not j["pending"]:j["initial_complete"]=set(stocks).issubset(j["attempted_initial"])
         s.put("jobs/"+kind,j)
-    return dict(mode=j["mode"],pending=len(j["pending"]),initial_complete=j["initial_complete"],results=dict(Counter(x["status"] for x in j["results"].values())),failed=[sid for sid,x in j["results"].items() if x["status"]=="FAILED"])
+        processed+=1
+    return dict(processed=processed,mode=j["mode"],pending=len(j["pending"]),initial_complete=j["initial_complete"],results=dict(Counter(x["status"] for x in j["results"].values())),failed=[sid for sid,x in j["results"].items() if x["status"]=="FAILED"])
 def news_universe(s):
     stocks=eligible(s)
     extra=set(s.get("holdings",[]))|set(s.get("watchlist",[]))
@@ -189,8 +192,8 @@ def news_universe(s):
 def run_collection(s,kind,day,fn,*,time_budget=5*3600):
     stocks,unmapped=news_universe(s) if kind=="collect-news" else (eligible(s),[])
     deadline=time.monotonic()+time_budget
-    result=batch(s,kind,day,fn,stocks)
-    # Initial market and financial backfill: exactly one 100-name batch per
+    result=batch(s,kind,day,fn,stocks,deadline=deadline)
+    # Initial market and financial backfill: one 1,000-name batch per
     # invocation. Maintenance and daily news drain all pending batches.
     if kind=="collect-news" or result["mode"]=="maintenance":
         while result["pending"] and time.monotonic()<deadline:

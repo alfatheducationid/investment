@@ -72,7 +72,7 @@ def due(job,day,ids,session=None,last_session=None):
     if job.get("pending") or not job.get("initial_complete") or set(ids)-set(job.get("attempted_initial",[])):return True
     if session is not None:return session!=last_session
     return job.get("cycle")!=day.isoformat()
-def run(s,day,budget=48*60):
+def run(s,day,budget=None):
     release=s.get("jobs/collection-release",{})
     classification=s.get("jobs/universe-classification",{})
     if classification.get("classification_version")!=pipeline.ELIGIBILITY_VERSION or classification.get("status")!="VERIFIED":
@@ -99,6 +99,10 @@ def run(s,day,budget=48*60):
         seed(s,pilot)
         release=dict(status="RELEASED",verified=report,release_day=day.isoformat(),universe_day=day.isoformat(),last_market_session=None,classification_version=pipeline.ELIGIBILITY_VERSION,generation=generation)
         s.put("jobs/collection-release",release)
+    # Backfill batches may need longer than an hourly scheduling interval.
+    # Cap the run below the existing 350-minute runner timeout.
+    initial_backfill=any(not s.get('jobs/'+k,{}).get('initial_complete') for k in ('collect-market','collect-financial','collect-news'))
+    if budget is None:budget=5*3600 if initial_backfill else 48*60
     deadline=time.monotonic()+budget
     if day-date.fromisoformat(release["universe_day"])>=timedelta(days=7):
         result=pipeline.universe(s)
@@ -112,11 +116,12 @@ def run(s,day,budget=48*60):
         s.put("jobs/collection-release",release)
     stages=(("collect-market",pipeline.market,stocks),("collect-financial",pipeline.financial,stocks),("collect-news",pipeline.collect_news,newsstocks))
     initial_done=set()
-    # Round robin: initial price/financial 100 names per invocation, other due
-    # cycles use remaining time. Every ticker retains its persistent checkpoint.
+    # One direct 1,000-name initial batch per collector, no 100-name sub-batches.
+    # Allocate remaining wall-clock time fairly so a slow source cannot starve the others.
+    # Every ticker retains its persistent checkpoint.
     while time.monotonic()<deadline:
         worked=False
-        for name,fn,universe in stages:
+        for stage_index,(name,fn,universe) in enumerate(stages):
             if time.monotonic()>=deadline:break
             j=s.get("jobs/"+name,{})
             if name in initial_done:continue
@@ -125,10 +130,14 @@ def run(s,day,budget=48*60):
             if name=="collect-market" and j.get("initial_complete") and not j.get("pending") and j.get("cycle")==day.isoformat() and session!=release.get("last_market_session"):
                 # The same-day market cycle already processed prior completed session.
                 release["last_market_session"]=session;s.put("jobs/collection-release",release);continue
-            result=pipeline.batch(s,name,day,fn,universe)
-            worked=True
+            slice_deadline=deadline
+            if initial_backfill and not j.get('initial_complete'):
+                remaining_stages=len(stages)-stage_index
+                slice_deadline=min(deadline,time.monotonic()+max(0,deadline-time.monotonic())/remaining_stages)
+            result=pipeline.batch(s,name,day,fn,universe,deadline=slice_deadline)
+            worked=worked or bool(result['processed'])
             print(json.dumps(dict(stage=name,**result)),flush=True)
-            if name!="collect-news" and result["mode"]=="initial":initial_done.add(name)
+            if result["mode"]=="initial":initial_done.add(name)
             if name=="collect-market" and result["initial_complete"] and not result["pending"]:
                 release["last_market_session"]=session;s.put("jobs/collection-release",release)
         if not worked:break
