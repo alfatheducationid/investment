@@ -2,6 +2,7 @@
 No production scheduling or database writes. One writer per state directory."""
 import argparse, hashlib,json,os,re,tempfile,time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 from urllib.parse import quote,urlencode
@@ -32,7 +33,7 @@ class State:
             json.dump(val,f,sort_keys=True,allow_nan=False,separators=(",",":"));f.flush();os.fsync(f.fileno())
         os.replace(f.name,p)
 def submissions(cik):
-    d=fetch(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json",sec_agent())
+    d=fetch(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json",sec_agent(),interval=.55)
     if int(d.get("cik",-1))!=int(cik):raise ValueError("issuer mismatch")
     return d
 def filing_ids(d):
@@ -47,25 +48,33 @@ def universe(s):
     old_by_id={r["id"]:r for r in old if r.get("id")}
     rows=reconcile(listings,sec_tickers(),[r for r in old if r.get("id") and r.get("status")=="ELIGIBLE"])
     evidence={};out=[]
+    candidates=sorted({r["sec_cik"] for r in rows if r.get("sec_cik") and r["kind"]=="listing" and decide(r,None)[0]!="EXCLUDED"})
+    def issuer_evidence(cik):
+        try:
+            d=submissions(cik);recent=d.get("filings",{}).get("recent",{})
+            return cik,dict(cik=cik,sic=str(d.get("sic") or ""),tickers=d.get("tickers") or [],exchanges=d.get("exchanges") or [],entity_type=d.get("entityType"),annual_filings=[f for f in recent.get("form",[]) if f in {"10-K","20-F","40-F","10-K/A","20-F/A","40-F/A"}])
+        except (ValueError,RuntimeError,KeyError,OSError):return cik,{}
+    # Three workers with per-request delay, below SEC's published rate limit.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for i,(cik,e) in enumerate(pool.map(issuer_evidence,candidates),1):
+            evidence[cik]=e
+            if i%500==0:print(json.dumps({"issuer_evidence_checked":i,"total":len(candidates)}),flush=True)
     for r in rows:
         cik=r.get("sec_cik");review=None
         preliminary=decide(r,None)
         if preliminary[0]!="EXCLUDED" and r["kind"]=="listing" and cik:
-            if cik not in evidence:
-                try:
-                    d=submissions(cik)
-                    recent=d.get("filings",{}).get("recent",{})
-                    evidence[cik]=dict(cik=cik,sic=str(d.get("sic") or ""),tickers=d.get("tickers") or [],entity_type=d.get("entityType"),annual_filings=[f for f in recent.get("form",[]) if f in {"10-K","20-F","40-F","10-K/A","20-F/A","40-F/A"}])
-                except (ValueError,RuntimeError,KeyError):evidence[cik]={}
-            review={"evidence":{"sec_evidence":[evidence[cik]]}}
+            review={"evidence":{"sec_evidence":[evidence.get(cik,{})]}}
         status,cls,reason=decide(r,review)
+        if status=="ELIGIBLE" and r.get("sec_match") not in {"exact_ticker_exchange","unique_punctuation_alias"}:
+            status,reason="UNRESOLVED","current SEC exchange crosswalk mismatch"
         # Never accept prior-only classification after failed current evidence check for new identities.
         sid=digest([r["ticker"],r.get("exchange"),cik or r.get("prior_cik")])[:24]
-        if r.get("existing_id") and status=="ELIGIBLE":sid=r["existing_id"]
+        if r.get("existing_id") and r["kind"]=="existing_only":sid=r["existing_id"]
+        elif r.get("existing_id") and status=="ELIGIBLE":sid=r["existing_id"]
         row=dict(r,id=sid,status=status,classification=cls,reason=reason,cik=cik or r.get("prior_cik"),asset_type="stock" if status=="ELIGIBLE" else cls,listing_status="active" if r["kind"]=="listing" else "unresolved",currency="USD",sic=(evidence.get(cik) or {}).get("sic"),metadata={"eligible_for_screening":status=="ELIGIBLE","security_class":cls})
         out.append(row)
     if not out:raise RuntimeError("empty universe")
-    s.put("universe",out);return dict(total=len(out),statuses=dict(Counter(r["status"] for r in out)))
+    s.put("universe",out);return dict(total=len(out),statuses=dict(Counter(r["status"] for r in out)),sec_checked=len(candidates),sec_failed=sum(not v for v in evidence.values()))
 def eligible(s):
     u=s.get("universe")
     if u is None:raise RuntimeError("UNIVERSE required")

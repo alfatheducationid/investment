@@ -6,6 +6,8 @@ from datetime import date
 from .scoring import weighted,TECH,rank
 from .valuation import dcf,margin_of_safety
 from .incremental import latest_rows
+from .normalization import normalize
+from .catalysts import triage
 PROFILES={
 "general":dict(revenue_growth=20,net_income_growth=15,operating_margin=25,roe=20,debt_equity=20),
 "growth":dict(revenue_growth=30,net_income_growth=10,operating_margin=25,roe=20,debt_equity=10,fcf_margin=5),
@@ -158,7 +160,9 @@ def analyze(s,day):
     for sid in sorted(ids):
         r=by_id.get(sid,{});m=s.get("valuation_inputs/"+sid,{});price=r.get("technical_metrics",{}).get("price")
         news=s.get("news/"+sid,[])
-        a=dict(stock_id=sid,status="BLOCKED",intrinsic_value=None,news=[dict(headline=n["headline"],url=n["url"],published=n["published"]) for n in news],news_assessment="requires source-backed thesis assessment")
+        a=dict(stock_id=sid,status="BLOCKED",intrinsic_value=None,news=triage(news),news_assessment="headline triage only; source-backed thesis assessment required")
+        a["primary_method_candidate"]={"bank":"residual_income","insurance":"residual_income","reit":"AFFO","cyclical":"normalized_earnings","crypto":"NAV","brokerage":"FCFE","growth":"FCFF","general":"FCFF"}.get(r.get("profile"))
+        a["valuation_input_status"]="issuer-specific forecast, discount rate, share basis and sources required" if not m else "provided_model"
         try:
             v=value_model(m);a.update(status="PROVISIONAL",method=m["method"],scenarios=v,intrinsic_value=v["base"],sources=m["sources"],margin_of_safety=margin_of_safety(v["base"],price) if price else None)
         except (ValueError,KeyError,TypeError,ZeroDivisionError) as e:a["reason"]=str(e)[:160]
