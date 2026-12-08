@@ -72,7 +72,7 @@ jobs:
         run: python -m engine.technical_backtest
 
   universe-v2:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[universe-v2]')
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && (contains(github.event.head_commit.message, '[universe-v2]') || contains(github.event.head_commit.message, '[collection-resume]'))
     needs: tests
     concurrency:
       group: investment-live-state
@@ -92,4 +92,4 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python -m engine.supabase_state universe
+        run: python -m engine.collection_pilot_resume

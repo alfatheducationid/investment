@@ -52,7 +52,7 @@ def universe(s):
     def issuer_evidence(cik):
         try:
             d=submissions(cik);recent=d.get("filings",{}).get("recent",{})
-            return cik,dict(cik=cik,sic=str(d.get("sic") or ""),tickers=d.get("tickers") or [],exchanges=d.get("exchanges") or [],entity_type=d.get("entityType"),annual_filings=[f for f in recent.get("form",[]) if f in {"10-K","20-F","40-F","10-K/A","20-F/A","40-F/A"}])
+            return cik,dict(cik=cik,sic=str(d.get("sic") or ""),tickers=d.get("tickers") or [],exchanges=d.get("exchanges") or [],entity_type=d.get("entityType"),recent_forms=sorted(set(recent.get("form",[]))),annual_filings=[f for f in recent.get("form",[]) if f in {"10-K","20-F","40-F","10-K/A","20-F/A","40-F/A"}])
         except (ValueError,RuntimeError,KeyError,OSError):return cik,{}
     # Three workers with per-request delay, below SEC's published rate limit.
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -67,7 +67,7 @@ def universe(s):
         sid=digest([r["ticker"],r.get("exchange"),cik or r.get("prior_cik")])[:24]
         if r.get("existing_id") and r["kind"]=="existing_only":sid=r["existing_id"]
         elif r.get("existing_id") and status=="ELIGIBLE":sid=r["existing_id"]
-        row=dict(r,id=sid,status=status,classification=cls,reason=reason,classification_version=ELIGIBILITY_VERSION,financial_coverage="NOT_ASSESSED",issuer_evidence={"sec_checked":bool(ev),"annual_filing_available":bool(ev.get("annual_filings")),"sec_exchanges":ev.get("exchanges",[])},cik=cik or r.get("prior_cik"),asset_type="stock" if status=="ELIGIBLE" else cls,listing_status="active" if r["kind"]=="listing" else "unresolved",currency="USD",sic=(evidence.get(cik) or {}).get("sic"),metadata={"eligible_for_screening":status=="ELIGIBLE","security_class":cls})
+        row=dict(r,id=sid,status=status,classification=cls,reason=reason,classification_version=ELIGIBILITY_VERSION,financial_coverage="NOT_ASSESSED",issuer_evidence={"sec_checked":bool(ev),"annual_filing_available":bool(ev.get("annual_filings")),"sec_exchanges":ev.get("exchanges",[]),"recent_forms":ev.get("recent_forms",[])},cik=cik or r.get("prior_cik"),asset_type="stock" if status=="ELIGIBLE" else cls,listing_status="active" if r["kind"]=="listing" else "unresolved",currency="USD",sic=(evidence.get(cik) or {}).get("sic"),metadata={"eligible_for_screening":status=="ELIGIBLE","security_class":cls})
         out.append(row)
     if not out:raise RuntimeError("empty universe")
     s.put("universe",out)
