@@ -1,6 +1,8 @@
 name: UNIVERSE
-# Planned cadence UTC: 0 23 * * 0. Schedule disabled until production approval.
+# Hourly readiness gate; production collection only after verified live100 and incremental replay.
 on:
+  schedule:
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -25,13 +27,21 @@ jobs:
         with:
           python-version: '3.12'
       - name: Offline fixture
-        if: inputs.mode == 'fixture'
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'fixture'
         run: python -m engine.smoke universe
       - name: Live stage
-        if: inputs.mode == 'live'
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'live'
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: python -m engine.supabase_state universe
+      - name: Conditional data automation
+        if: github.event_name == 'schedule'
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python -m engine.collection_release
