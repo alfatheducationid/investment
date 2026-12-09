@@ -214,10 +214,15 @@ def value_model(m):
         else:raise ValueError("unsupported valuation method")
     if not all(isfinite(v) and v>0 for v in out.values()) or not out["bear"]<=out["base"]<=out["bull"]:raise ValueError("invalid scenario range")
     return out
-def analyze(s,day):
+def analyze(s,day,*,benchmark=None,macro=None):
     if not s.get("jobs/screen",{}).get("initial_complete"):raise RuntimeError("completed screening required")
     rows=s.get("screening/latest",[]);by_id={r["stock_id"]:r for r in rows}
     ids={r["stock_id"] for r in rows if r["core"] is not None}|set(s.get("holdings",[]))|set(s.get("watchlist",[]))
+    from .auto_valuation import build,MACRO
+    from collections import Counter as Count
+    stocks={r["id"]:r for r in s.get("universe",[])}
+    stocks.update({r["id"]:r for r in s.get("portfolio_securities",[])})
+    issuer_counts=Count(r.get("cik") for r in stocks.values() if r.get("status")=="ELIGIBLE" and r.get("cik"))
     out=[]
     for sid in sorted(ids):
         r=by_id.get(sid,{});m=s.get("valuation_inputs/"+sid,{});price=r.get("technical_metrics",{}).get("price")
@@ -226,8 +231,13 @@ def analyze(s,day):
         a["primary_method_candidate"]={"bank":"residual_income","insurance":"residual_income","reit":"AFFO","cyclical":"normalized_earnings","crypto":"NAV","brokerage":"FCFE","growth":"FCFF","general":"FCFF"}.get(r.get("profile"))
         a["valuation_input_status"]="issuer-specific forecast, discount rate, share basis and sources required" if not m else "provided_model"
         try:
-            v=value_model(m);a.update(status="PROVISIONAL",method=m["method"],scenarios=v,intrinsic_value=v["base"],sources=m["sources"],margin_of_safety=margin_of_safety(v["base"],price) if price else None)
-        except (ValueError,KeyError,TypeError,ZeroDivisionError) as e:a["reason"]=str(e)[:160]
+            if not m and benchmark is not None:
+                stock=stocks.get(sid,{})
+                m=build(stock,r.get("profile") or profile(stock),s.get("financial/"+sid,[]),s.get("market/"+sid,[]),benchmark,day,macro=macro or MACRO,issuer_listings=issuer_counts.get(stock.get("cik"),0))
+                price=m["price"];a["valuation_input_status"]="automatic_provisional_model"
+                a["model_inputs"]=m
+            v=value_model(m);a.update(status="PROVISIONAL",method=m["method"],scenarios=v,intrinsic_value=v["base"],sources=m["sources"],margin_of_safety=margin_of_safety(v["base"],price) if price else None,decision_ready=False)
+        except (ValueError,KeyError,TypeError,ZeroDivisionError,RuntimeError,OSError) as e:a["reason"]=str(e)[:160]
         out.append(a)
     s.put("valuations/"+day.isoformat(),out);s.put("valuations/latest",out)
     return dict(attempted=len(out),status=dict(Counter(r["status"] for r in out)))

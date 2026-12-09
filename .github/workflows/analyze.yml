@@ -1,6 +1,8 @@
 name: ANALYZE
 # Planned cadence UTC: 0 2 * * *. Schedule disabled until production approval.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
@@ -15,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   stage:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
@@ -37,3 +40,23 @@ jobs:
         run: |
           echo "Production analyze is disabled until research release is approved."
           exit 1
+
+  valuation-diagnostic:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[valuation-diagnostic]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Offline tests
+        run: python -m unittest discover -s tests -v
+      - name: Full universe automatic valuation diagnostic
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python -m engine.valuation_diagnostic
