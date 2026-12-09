@@ -1,0 +1,145 @@
+"""Scheduled, persisted PROVISIONAL screening, never a trade or approved signal."""
+import json
+from collections import Counter,defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from . import pipeline
+from .analytics import fundamentals,technical,profile,score_metrics
+from .technical_rules_research import evaluate_scores,VERSION
+from .scoring import TECH,rank,weighted
+from .object_storage import DB_LIMIT
+from .supabase_state import SupabaseState
+from .ingestion import canonical
+
+MODEL="screen-provisional-v1"
+METRICS_VERSION="annual-usd-adjusted-atr-v1"
+
+def read_metrics(s,stock,manifests,prior=None):
+    sid=stock["id"]; prior=prior or {}
+    row=dict(stock_id=sid,ticker=stock["ticker"],sic=str(stock.get("sic") or ""),
+             sector=stock.get("sector"),profile=profile(stock),data_errors={},
+             source_hashes={},metrics_version=METRICS_VERSION,challenger_features={})
+    for kind,field,fn in (("financial","fundamental_metrics",fundamentals),("market","technical_metrics",technical)):
+        m=manifests.get(kind+"/"+sid)
+        sha=m["payload_sha256"] if m else None
+        row["source_hashes"][kind]=sha
+        row[field]={}
+        if not m:continue
+        if (prior.get("metrics_version")==METRICS_VERSION and
+            prior.get("source_hashes",{}).get(kind)==sha and not prior.get("data_errors",{}).get(kind)
+            and isinstance(prior.get(field),dict)):
+            row[field]=prior[field];continue
+        try:
+            row[field]=fn(s.download(m))
+        except (ValueError,KeyError,TypeError,RuntimeError,OSError,ZeroDivisionError,EOFError) as exc:
+            # Collection can replace an archive after our manifest snapshot.
+            # Retry once against the current verified manifest, never guess values.
+            try:
+                fresh=s.manifest(kind+"/"+sid)
+                if not fresh:raise RuntimeError("archive missing")
+                row[field]=fn(s.download(fresh));row["source_hashes"][kind]=fresh["payload_sha256"]
+            except (ValueError,KeyError,TypeError,RuntimeError,OSError,ZeroDivisionError,EOFError) as exc2:
+                row["data_errors"][kind]=type(exc2).__name__
+    row["source_dates"]=dict(financial_period=row["fundamental_metrics"].get("period_end"),market_date=row["technical_metrics"].get("price_date"))
+    return row
+
+def apply_ranking(rows,day,prior_by_id=None):
+    prior_by_id=prior_by_id or {}
+    groups=defaultdict(list)
+    for r in rows:
+        t=r["technical_metrics"];d=t.get("price_date")
+        if d and d<day.isoformat() and not r["data_errors"].get("market"):
+            groups[d].append(dict(stock_id=r["stock_id"],sic=r["sic"],sector=r["sector"],metrics=t))
+    # Only one market-date cohort can receive comparable current-cycle ranks.
+    # Use the most recent observed cohort, explicitly report its date/coverage.
+    session=max(groups,default=None)
+    candidates=evaluate_scores(groups[session]) if session else {}
+    score_metrics(rows,{})
+    for r in rows:
+        sid=r["stock_id"];t=r["technical_metrics"];f=r["fundamental"]
+        prior=prior_by_id.get(sid,{})
+        r["previous_scores"]={k:prior.get(k) for k in ("core","tactical","core_rank","tactical_rank")} if prior else None
+        r.pop("technical_challenger",None)
+        r.update(model_version=MODEL,technical_rule_version=VERSION,technical_rules_approved=False,
+                 decision_ready=False,core=None,tactical=None,core_rank=None,tactical_rank=None,
+                 technical=weighted({},TECH,minimum=7,shrink=False),technical_components={},
+                 technical_status="INSUFFICIENT_DATA",atr_peer=None)
+        c=candidates.get(sid)
+        if c:
+            r.update(technical=weighted(c["components"],TECH,minimum=7,shrink=False),
+                technical_components=c["components"],technical_status="PROVISIONAL_CANDIDATE",atr_peer=c["atr_peer"])
+        elif t and t.get("price_date")!=session:
+            r["technical_status"]="STALE_MARKET_COHORT"
+        elif t:
+            r["technical_status"]="INSUFFICIENT_TECHNICAL_PEERS"
+        F,T=f["score"],r["technical"]["score"]
+        if r["data_errors"].get("market") or r["data_errors"].get("financial"):
+            r["status"]="collection_read_error"
+        elif F is None:
+            r["status"]="insufficient_fundamental"
+        elif T is None:
+            r["status"]="insufficient_technical"
+        else:
+            r.update(core=.8*F+.2*T,tactical=.3*F+.7*T,status="scored_provisional")
+        # Old annual data remain explicitly dated, not assumed current.
+        period=r["source_dates"]["financial_period"]
+        r["financial_age_days"]=(day-date.fromisoformat(period)).days if period else None
+        r["market_age_days"]=(day-date.fromisoformat(t["price_date"])).days if t.get("price_date") else None
+    rank(rows)
+    statuses=dict(Counter(r["status"] for r in rows))
+    return dict(attempted=len(rows),ranked=statuses.get("scored_provisional",0),statuses=statuses,
+       valid_fundamental=sum(r["fundamental"]["score"] is not None for r in rows),
+       valid_technical=sum(r["technical"]["score"] is not None for r in rows),
+       market_session=session,market_date_counts={k:len(v) for k,v in sorted(groups.items())},
+       decision_ready=False,technical_rules_approved=False,model_version=MODEL)
+
+def run(s,day):
+    cycle=day.isoformat();published=s.get("jobs/universe-publish",{})
+    if published.get("status")!="complete":raise RuntimeError("universe publication incomplete")
+    generation=published["generation"]
+    previous=s.get("jobs/screening-latest",{})
+    oldjob=s.get("jobs/screen",{})
+    # Never overwrite a published daily cycle. Recover checkpoint if pointer
+    # was committed just before an interruption. New dates retain rank history.
+    if previous.get("cycle")==cycle:
+        prior=s.get("screening/latest",[])
+        if len(prior)!=previous["count"]:raise RuntimeError("published screening count mismatch")
+        if oldjob.get("cycle")!=cycle:
+            recovered=dict(cycle=cycle,assessment_complete=True,initial_complete=False,
+                attempted=len(prior),ranked=sum(r.get("core") is not None for r in prior),
+                provisional_ready=any(r.get("core") is not None for r in prior),
+                statuses=dict(Counter(r["status"] for r in prior)),decision_ready=False,model_version=MODEL)
+            s.put("jobs/screen",recovered)
+        return dict(status="ALREADY_PUBLISHED",cycle=cycle,count=len(prior))
+    stocks=pipeline.eligible(s)
+    if not stocks:raise RuntimeError("empty eligible universe")
+    prior={r["stock_id"]:r for r in s.get("screening/latest",[])}
+    manifests={m["state_key"]:m for m in s.rows("raw_storage_manifest",{"select":"state_key,stock_id,object_path,payload_sha256,compressed_bytes,record_count"},order="state_key.asc") if m["stock_id"] in stocks}
+    rows=[]
+    # Limited concurrent archive reads, no source refetch, no API write from workers.
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for n,r in enumerate(pool.map(lambda st:read_metrics(s,st,manifests,prior.get(st["id"])),stocks.values()),1):
+            rows.append(r)
+            if n%1000==0:print(json.dumps(dict(stage="progress",attempted=n,eligible=len(stocks))),flush=True)
+    if len(rows)!=len(stocks) or {r["stock_id"] for r in rows}!=set(stocks):raise RuntimeError("screen coverage mismatch")
+    result=apply_ranking(rows,day,prior)
+    result.update(cycle=cycle,universe_generation=generation,assessment_complete=True,
+      # Existing approved model gate stays false; provisional consumers use
+      # provisional_ready explicitly instead of treating candidate as approved.
+      initial_complete=False,provisional_ready=result["ranked"]>0,
+      collection_initial_complete={k:bool(s.get("jobs/"+k,{}).get("initial_complete")) for k in ("collect-market","collect-financial")})
+    current=s.get("jobs/universe-publish",{})
+    if current.get("status")!="complete" or current.get("generation")!=generation:raise RuntimeError("universe changed during screening; retry next cycle")
+    capacity=s.api.capacity()
+    estimate=2*len(canonical(rows))+8_000_000
+    if capacity["db_bytes"]+estimate>=DB_LIMIT:raise RuntimeError("screening snapshot exceeds conservative DB capacity budget")
+    # Existing adapter writes full daily rows then verifies IDs before latest pointer.
+    s.put("screening/"+cycle,rows)
+    s.put("screening/latest",rows)
+    s.put("jobs/screen",result)
+    print(json.dumps(dict(status="PUBLISHED_PROVISIONAL",**result),sort_keys=True),flush=True)
+    return result
+
+def main():
+    run(SupabaseState("screen"),pipeline.today())
+if __name__=="__main__":main()
