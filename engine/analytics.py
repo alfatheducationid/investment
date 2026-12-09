@@ -86,10 +86,15 @@ def technical(rows):
     g=mean(max(x,0) for x in changes[:14]);l=mean(max(-x,0) for x in changes[:14])
     for x in changes[14:]:g=(13*g+max(x,0))/14;l=(13*l+max(-x,0))/14
     rsi=100-100/(1+g/l) if l else (100 if g else 50)
-    tr=[max(x["high"]-x["low"],abs(x["high"]-y["close"]),abs(x["low"]-y["close"])) for y,x in zip(r,r[1:])]
+    # Adjust OHLC onto the same basis as the close used for momentum.
+    tr=[]
+    for i,x in enumerate(r[1:],1):
+        factor=p[i]/x["close"]
+        high=x["high"]*factor;low=x["low"]*factor
+        tr.append(max(high-low,abs(high-p[i-1]),abs(low-p[i-1])))
     atr=mean(tr[:14])
     for x in tr[14:]:atr=(13*atr+x)/14
-    return dict(price_vs_sma50=last/mean(p[-50:])-1,price_vs_sma200=last/mean(p[-200:])-1,rsi14=rsi,momentum_1m=last/p[-22]-1,momentum_3m=last/p[-64]-1,relative_volume=ratio(r[-1]["volume"],mean(x["volume"] for x in r[-21:-1])),atr14_pct=ratio(atr,r[-1]["close"]),price=r[-1]["close"],price_date=r[-1]["price_date"])
+    return dict(price_vs_sma50=last/mean(p[-50:])-1,price_vs_sma200=last/mean(p[-200:])-1,rsi14=rsi,momentum_1m=last/p[-22]-1,momentum_3m=last/p[-64]-1,relative_volume=ratio(r[-1]["volume"],mean(x["volume"] for x in r[-21:-1])),atr14_pct=ratio(atr,last),price=r[-1]["close"],price_date=r[-1]["price_date"])
 def finite(v):
     return isinstance(v,(int,float)) and not isinstance(v,bool) and isfinite(v)
 def peer_distribution(values):
