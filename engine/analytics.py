@@ -34,27 +34,35 @@ def ratio(a,b):
     return a/b if a is not None and b is not None and b>0 else None
 def growth(a,b):return ratio(a-b,b) if a is not None and b is not None and a>=0 else None
 def fact_series(facts,tags,annual=True):
-    # Only full-year flow or instant balance-sheet observations; USD only.
-    # Never infer TTM from FY or treat YTD as a quarter.
-    out={}
+    # Keep one taxonomy and concept; latest annual filing wins only when
+    # observations agree at the same filing date. No mixed-period growth.
     for tag in tags:
-        by_end={}
+        groups=defaultdict(list)
         for x in facts:
-            if x["tag"]!=tag or x["unit"]!="USD" or x["form"] not in {"10-K","10-K/A","20-F","20-F/A","40-F","40-F/A"}:continue
+            if x.get("tag")!=tag or x.get("unit")!="USD" or x.get("form") not in {"10-K","10-K/A","20-F","20-F/A","40-F","40-F/A"} or not finite(x.get("value")):continue
             if annual:
                 if not x.get("start"):continue
-                days=(date.fromisoformat(x["end"])-date.fromisoformat(x["start"])).days
+                days=(date.fromisoformat(x["end"])-date.fromisoformat(x["start"])).days+1
                 if not 330<=days<=400:continue
             elif x.get("start"):continue
-            k=x["end"];old=by_end.get(k)
-            if old is None or x["filed"]>old["filed"]:by_end[k]=x
-        if by_end:
-            return {k:v["value"] for k,v in by_end.items()}
-    return out
+            groups[str(x.get("taxonomy") or "")].append(x)
+        if not groups:continue
+        rows=max(groups.items(),key=lambda item:(len({x["end"] for x in item[1]}),item[0]))[1]
+        by_end={}
+        for x in rows:
+            by_end.setdefault(x["end"],[]).append(x)
+        result={}
+        for end,items in by_end.items():
+            filed=max(x["filed"] for x in items)
+            latest=[x for x in items if x["filed"]==filed]
+            if len({(x.get("start"),x["value"]) for x in latest})==1:result[end]=latest[0]["value"]
+        if result:return result
+    return {}
 def fundamentals(facts):
     rev=fact_series(facts,["RevenueFromContractWithCustomerExcludingAssessedTax","Revenues","SalesRevenueNet","Revenue"])
     if not rev:return {}
-    dates=sorted(rev);d=dates[-1];prev=dates[-2] if len(dates)>1 else None
+    dates=sorted(rev);d=dates[-1]
+    prev=next((p for p in reversed(dates[:-1]) if 330<=(date.fromisoformat(d)-date.fromisoformat(p)).days<=400),None)
     ni=fact_series(facts,["NetIncomeLoss","ProfitLoss"])
     op=fact_series(facts,["OperatingIncomeLoss","ProfitLossFromOperatingActivities"])
     eq=fact_series(facts,["StockholdersEquity","Equity"],False)
@@ -62,10 +70,13 @@ def fundamentals(facts):
     cap=fact_series(facts,["PaymentsToAcquirePropertyPlantAndEquipment","PurchaseOfPropertyPlantAndEquipment"])
     debt=fact_series(facts,["LongTermDebt"],False)
     short=fact_series(facts,["ShortTermBorrowings"],False)
-    # Debt/equity only if both debt components actually reported.
-    de=ratio(debt[d]+short[d],eq.get(d)) if d in debt and d in short else None
-    avg=(eq[d]+eq[prev])/2 if d in eq and prev in eq else None
-    return dict(revenue_growth=growth(rev[d],rev.get(prev)),net_income_growth=growth(ni.get(d),ni.get(prev)),operating_margin=ratio(op.get(d),rev[d]),roe=ratio(ni.get(d),avg),debt_equity=de,fcf_margin=ratio(cfo[d]-cap[d],rev[d]) if d in cfo and d in cap else None,period_end=d)
+    de=ratio(debt[d]+short[d],eq.get(d)) if d in debt and d in short and debt[d]>=0 and short[d]>=0 else None
+    avg=(eq[d]+eq[prev])/2 if d in eq and prev in eq and eq[d]>0 and eq[prev]>0 else None
+    # Positive-to-negative earnings is a measurable decline; a nonpositive
+    # prior denominator does not produce a meaningful growth percentage.
+    ni_growth=ratio(ni[d]-ni[prev],ni[prev]) if d in ni and prev in ni else None
+    fcf=cfo[d]-cap[d] if d in cfo and d in cap and cap[d]>=0 else None
+    return dict(revenue_growth=growth(rev[d],rev.get(prev)),net_income_growth=ni_growth,operating_margin=ratio(op.get(d),rev[d]),roe=ratio(ni.get(d),avg),debt_equity=de,fcf_margin=ratio(fcf,rev[d]),period_end=d,prior_period_end=prev,earnings_context="LOSS" if ni.get(d,0)<0 else "NONNEGATIVE" if d in ni else "UNKNOWN",fcf_context="NEGATIVE" if fcf is not None and fcf<0 else "NONNEGATIVE" if fcf is not None else "UNKNOWN")
 def technical(rows):
     r=sorted(latest_rows("yahoo_daily",rows).values(),key=lambda x:x["price_date"])
     if len(r)<201 or any(not all(finite(x.get(k)) for k in ("adjusted_close","close","high","low","volume")) or x["adjusted_close"]<=0 or x["close"]<=0 or x["high"]<x["low"] or x["volume"]<0 for x in r[-201:]):return {}
@@ -107,13 +118,17 @@ def screen(s,day):
     for name in ("collect-market","collect-financial"):
         j=s.get("jobs/"+name,{})
         if not j.get("initial_complete"):raise RuntimeError("initial collection not attempted for full universe")
+    curves=s.get("approved_technical_curves",{}) or {}
     data=build_metrics(s,stocks)
-    score_metrics(data,s.get("approved_technical_curves",{}))
+    score_metrics(data,curves)
     rank(data)
     s.put("screening/"+day.isoformat(),data);s.put("screening/latest",data)
     statuses=dict(Counter(r["status"] for r in data))
-    s.put("jobs/screen",dict(initial_complete=True,cycle=day.isoformat(),attempted=len(data),ranked=statuses.get("scored_provisional",0),statuses=statuses,valid_fundamental=sum(r["fundamental"]["score"] is not None for r in data),valid_technical=sum(r["technical"]["score"] is not None for r in data),decision_ready=False))
-    return dict(attempted=len(data),ranked=statuses.get("scored_provisional",0),statuses=statuses)
+    missing_rules=[k for k in ("rsi14","relative_volume","atr14_pct") if not valid_curve(curves.get(k))]
+    ranked=statuses.get("scored_provisional",0)
+    complete=bool(stocks) and len(data)==len(stocks) and not missing_rules and ranked>0
+    s.put("jobs/screen",dict(initial_complete=complete,assessment_complete=len(data)==len(stocks),cycle=day.isoformat(),attempted=len(data),ranked=ranked,statuses=statuses,missing_technical_rules=missing_rules,valid_fundamental=sum(r["fundamental"]["score"] is not None for r in data),valid_technical=sum(r["technical"]["score"] is not None for r in data),decision_ready=False))
+    return dict(attempted=len(data),ranked=ranked,statuses=statuses,initial_complete=complete,missing_technical_rules=missing_rules)
 def build_metrics(s,stocks):
     data=[]
     for sid,r in stocks.items():
@@ -137,7 +152,7 @@ def score_metrics(data,curves):
     groups=defaultdict(list)
     for r in data:
         for k,v in r["fundamental_metrics"].items():
-            if isinstance(v,(int,float)) and isfinite(v):
+            if finite(v) and k in (PROFILES.get(r["profile"]) or {}):
                 for level,g in (("sic4",r["sic"]),("sic2",r["sic"][:2]),("sector",r["sector"])):
                     if g:groups[(level,g,k,r["profile"])].append(v)
     groups={k:peer_distribution(v) for k,v in groups.items()}
