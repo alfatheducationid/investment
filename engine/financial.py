@@ -9,7 +9,10 @@ TAGS={
 "LongTermDebt","LongTermDebtNoncurrent","LongTermDebtCurrent","ShortTermBorrowings",
 "CashAndCashEquivalentsAtCarryingValue","NetCashProvidedByUsedInOperatingActivities",
 "PaymentsToAcquirePropertyPlantAndEquipment","WeightedAverageNumberOfDilutedSharesOutstanding",
-"CommonStockSharesOutstanding","InterestExpense","IncomeTaxExpenseBenefit"
+"CommonStockSharesOutstanding","InterestExpense","IncomeTaxExpenseBenefit",
+"ProceedsFromIssuanceOfLongTermDebt","RepaymentsOfLongTermDebt","ProceedsFromRepaymentsOfShortTermDebt",
+"CommonStockDividendsPerShareDeclared","PaymentsOfDividendsPerShare","PurchaseOfPropertyAndEquipment",
+"PreferredStockValue","PreferredStockCarryingValue","MinorityInterest"
 }
 FORMS={"10-K","10-Q","20-F","40-F","10-K/A","10-Q/A","20-F/A","40-F/A","6-K","6-K/A"}
 
