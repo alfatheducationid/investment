@@ -19,7 +19,7 @@ def run(s,stage,day):
         from .market_health import run as market_health_run
         return market_health_run(s,stocks,day)
     job=s.get("jobs/"+stage,{})
-    if stage=="collect-financial":
+    if stage=="collect-financial" and hasattr(s,"financial_schema_version"):
         from .financial import FACT_SCHEMA_VERSION
         schema=s.get("jobs/financial-schema-refresh",{})
         if not job.get("pending") and job.get("initial_complete") and schema.get("version")!=FACT_SCHEMA_VERSION:
