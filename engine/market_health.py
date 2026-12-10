@@ -87,7 +87,7 @@ def audit(s,stocks,cal,old=None):
     prior=s.get("jobs/market-health",{})
     if old is None:
         prev=prior.get("calendar",{})
-        old=load_details(s,prior) if prev.get("expected_session")==cal["expected_session"] and prev.get("window_start")==cal["window_start"] and prev.get("version")==VERSION else {}
+        old=load_details(s,prior) if prior.get("generation")==s.get("jobs/universe-publish",{}).get("generation") and prev.get("expected_session")==cal["expected_session"] and prev.get("window_start")==cal["window_start"] and prev.get("version")==VERSION else {}
     manifests={m["state_key"]:m for m in s.rows("raw_storage_manifest",{"select":"state_key,stock_id,object_path,payload_sha256,compressed_bytes,record_count"},order="state_key.asc") if m["state_key"].startswith("market/") and m["stock_id"] in stocks}
     with ThreadPoolExecutor(max_workers=6) as pool:
         rows=list(pool.map(lambda st:read_one(s,st,manifests,cal,old.get(st["id"])),stocks.values()))

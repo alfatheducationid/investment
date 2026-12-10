@@ -14,7 +14,7 @@ from .ingestion import canonical
 MODEL="screen-provisional-v1"
 METRICS_VERSION="annual-usd-adjusted-atr-v1"
 
-def read_metrics(s,stock,manifests,prior=None):
+def read_metrics(s,stock,manifests,prior=None,sessions=None):
     sid=stock["id"]; prior=prior or {}
     row=dict(stock_id=sid,ticker=stock["ticker"],sic=str(stock.get("sic") or ""),
              sector=stock.get("sector"),profile=profile(stock),data_errors={},
@@ -24,20 +24,38 @@ def read_metrics(s,stock,manifests,prior=None):
         sha=m["payload_sha256"] if m else None
         row["source_hashes"][kind]=sha
         row[field]={}
+        if kind=="market":
+            row["recent_gap_count"]=None
+            row["recent_check_session"]=sessions[-1] if sessions else None
         if not m:continue
         if (prior.get("metrics_version")==METRICS_VERSION and
             prior.get("source_hashes",{}).get(kind)==sha and not prior.get("data_errors",{}).get(kind)
-            and isinstance(prior.get(field),dict)):
-            row[field]=prior[field];continue
+            and isinstance(prior.get(field),dict)
+            and (kind!="market" or not sessions or prior.get("recent_check_session")==sessions[-1])):
+            row[field]=prior[field]
+            if kind=="market":row["recent_gap_count"]=prior.get("recent_gap_count")
+            continue
         try:
-            row[field]=fn(s.download(m))
+            source=s.download(m)
+            row[field]=fn(source)
+            if kind=="market" and sessions:
+                from .market_health import valid
+                from .incremental import latest_rows
+                observed={k[0] for k,v in latest_rows("yahoo_daily",source).items() if valid(v)}
+                row["recent_gap_count"]=sum(d not in observed for d in sessions[-201:])
         except (ValueError,KeyError,TypeError,RuntimeError,OSError,ZeroDivisionError,EOFError) as exc:
             # Collection can replace an archive after our manifest snapshot.
             # Retry once against the current verified manifest, never guess values.
             try:
                 fresh=s.manifest(kind+"/"+sid)
                 if not fresh:raise RuntimeError("archive missing")
-                row[field]=fn(s.download(fresh));row["source_hashes"][kind]=fresh["payload_sha256"]
+                source=s.download(fresh)
+                row[field]=fn(source);row["source_hashes"][kind]=fresh["payload_sha256"]
+                if kind=="market" and sessions:
+                    from .market_health import valid
+                    from .incremental import latest_rows
+                    observed={k[0] for k,v in latest_rows("yahoo_daily",source).items() if valid(v)}
+                    row["recent_gap_count"]=sum(d not in observed for d in sessions[-201:])
             except (ValueError,KeyError,TypeError,RuntimeError,OSError,ZeroDivisionError,EOFError) as exc2:
                 row["data_errors"][kind]=type(exc2).__name__
     row["source_dates"]=dict(financial_period=row["fundamental_metrics"].get("period_end"),market_date=row["technical_metrics"].get("price_date"))
@@ -48,7 +66,7 @@ def apply_ranking(rows,day,prior_by_id=None,expected_session=None):
     groups=defaultdict(list)
     for r in rows:
         t=r["technical_metrics"];d=t.get("price_date")
-        if d and d<day.isoformat() and not r["data_errors"].get("market"):
+        if d and (d<day.isoformat() or d==expected_session) and not r["data_errors"].get("market") and (r.get("recent_gap_count") is None or r["recent_gap_count"]==0):
             groups[d].append(dict(stock_id=r["stock_id"],sic=r["sic"],sector=r["sector"],metrics=t))
     # Only one market-date cohort can receive comparable current-cycle ranks.
     # Use the most recent observed cohort, explicitly report its date/coverage.
@@ -70,6 +88,8 @@ def apply_ranking(rows,day,prior_by_id=None,expected_session=None):
                 technical_components=c["components"],technical_status="PROVISIONAL_CANDIDATE",atr_peer=c["atr_peer"])
         elif t and t.get("price_date")!=session:
             r["technical_status"]="STALE_MARKET_COHORT"
+        elif t and r.get("recent_gap_count"):
+            r["technical_status"]="RECENT_MARKET_GAPS"
         elif t:
             r["technical_status"]="INSUFFICIENT_TECHNICAL_PEERS"
         r["expected_market_session"]=session
@@ -118,15 +138,16 @@ def run(s,day):
     if not stocks:raise RuntimeError("empty eligible universe")
     prior={r["stock_id"]:r for r in s.get("screening/latest",[])}
     manifests={m["state_key"]:m for m in s.rows("raw_storage_manifest",{"select":"state_key,stock_id,object_path,payload_sha256,compressed_bytes,record_count"},order="state_key.asc") if m["stock_id"] in stocks}
+    from .market_health import calendar
+    cal=calendar()
     rows=[]
     # Limited concurrent archive reads, no source refetch, no API write from workers.
     with ThreadPoolExecutor(max_workers=6) as pool:
-        for n,r in enumerate(pool.map(lambda st:read_metrics(s,st,manifests,prior.get(st["id"])),stocks.values()),1):
+        for n,r in enumerate(pool.map(lambda st:read_metrics(s,st,manifests,prior.get(st["id"]),cal["sessions"]),stocks.values()),1):
             rows.append(r)
             if n%1000==0:print(json.dumps(dict(stage="progress",attempted=n,eligible=len(stocks))),flush=True)
     if len(rows)!=len(stocks) or {r["stock_id"] for r in rows}!=set(stocks):raise RuntimeError("screen coverage mismatch")
-    from .market_health import calendar
-    result=apply_ranking(rows,day,prior,expected_session=calendar()["expected_session"])
+    result=apply_ranking(rows,day,prior,expected_session=cal["expected_session"])
     result.update(cycle=cycle,universe_generation=generation,assessment_complete=True,
       # Existing approved model gate stays false; provisional consumers use
       # provisional_ready explicitly instead of treating candidate as approved.

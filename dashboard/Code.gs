@@ -144,8 +144,8 @@ function writeSupabase(ss,x) {
   }));
   c.getRange('E19:E20').setValues([[Number(x.screening)],[Number(x.valuations)]]);
   pf.getRange('B5:B6').setValues([[Number(x.portfolio)],[Number(x.transactions)]]);
-  const modes=[released?'ACTIVE':'CONDITIONAL',released?'ACTIVE':'GATED',released?'ACTIVE':'GATED',released?'ACTIVE':'GATED','DISABLED','DISABLED','ACTIVE'];
-  const notes=['Weekly universe refresh','Independent market collection','Independent financial collection','Independent news collection; RSS coverage only','Production not released','Production not released','Offline tests only'];
+  const modes=[released?'ACTIVE':'CONDITIONAL',released?'ACTIVE':'GATED',released?'ACTIVE':'GATED',released?'ACTIVE':'GATED',x.screen_mode?'PROVISIONAL':'DISABLED','DISABLED','ACTIVE'];
+  const notes=['Weekly universe refresh','Independent market collection','Independent financial collection','Independent news collection; RSS coverage only','Provisional ranking; no decision-ready signal','Production not released','Offline tests only'];
   a.getRange('B5:B11').setValues(modes.map(v=>[v]));
   a.getRange('G5:G11').setValues(notes.map(v=>[v]));
   a.getRange('B15:C19').setValues([
@@ -159,6 +159,62 @@ function writeSupabase(ss,x) {
   c.getRange('C12').setValue('Verified classification version');
   d.getRange('A3:C3').setValues([['Last Supabase sync (WIB)',stamp,'Supabase data snapshot']]);
 }
+
+function writeMarketHealth(ss,h) {
+  if(!h) return;
+  const a=h.audit||{}, f=h.live||{}, hist=a.history||{}, rep=a.repair||{};
+  const valid=h.calendar_valid===true, auditCurrent=h.audit_generation_current===true && a.calendar && a.calendar.expected_session===h.expected_session;
+  const rows=[
+    ['MARKET DATA HEALTH','VALUE','DEFINITION'],
+    ['Expected latest session',valid?safeText(h.expected_session):'UNVERIFIED','Independent US equity calendar; completed regular session'],
+    ['Latest stored session',safeText(f.latest||'NONE'),'Newest stored market date, not whole-universe freshness'],
+    ['Fresh prices',valid?Number(f.fresh):'UNKNOWN','Valid price for expected session'],
+    ['Stale prices',valid?Number(f.stale):'UNKNOWN','Stored date older than expected'],
+    ['Missing prices',Number(f.missing||0),'No market_data row'],
+    ['Invalid / unknown',Number(f.invalid||0)+Number(f.unknown||0),'Invalid latest bar or calendar/date unknown'],
+    ['Freshness rate',valid&&f.eligible?Number(f.fresh)/Number(f.eligible):'UNKNOWN','Fresh / all eligible'],
+    ['Historical audit',a.audit_id?(auditCurrent?'CURRENT SESSION':'OLDER SNAPSHOT'):'PENDING',a.observed?formatWib(a.observed):'Archive audit not yet published'],
+    ['Historical gap stocks',a.audit_id?Number(a.stocks_with_gaps):'NOT VERIFIED','Internal absent or invalid bars; audit snapshot'],
+    ['Internal missing bars',a.audit_id?Number(a.internal_missing_bars):'NOT VERIFIED','Missing sessions inside observed or verified listing window'],
+    ['Invalid historical bars',a.audit_id?Number(a.invalid_bars):'NOT VERIFIED','Includes missing adjusted close'],
+    ['Leading history unverified',a.audit_id?Number(hist.LEADING_UNVERIFIED||0):'NOT VERIFIED','Earlier trading start not independently verified; some gap stocks may also have unknown start'],
+    ['Repair queue pending',a.audit_id?Number(rep.pending||0):'NOT VERIFIED','Remaining candidates not yet attempted this session'],
+    ['Historical coverage',a.audit_id&&a.expected_bars?Number(a.available_bars)/Number(a.expected_bars):'NOT VERIFIED','Known / observed listing windows only; not a claim of full 5-year coverage']
+  ];
+  const d=ss.getSheetByName('DASHBOARD');
+  d.getRange('A23:C37').setValues(rows);
+  d.getRange('B30').setNumberFormat('0.00%');
+  d.getRange('B37').setNumberFormat('0.00%');
+  d.getRange('A23:C23').setBackground('#17365d').setFontColor('#ffffff').setFontWeight('bold');
+}
+function refreshMarketDetail(ss,p,endpoint,token,h,force) {
+  if(!h)return;
+  const a=h.audit||{}, version=String(a.audit_id||'pending')+':'+String(h.expected_session||'unknown');
+  let tab=ss.getSheetByName('MARKET HEALTH');
+  if(tab && p.getProperty('ICC_MARKET_DETAIL_VERSION')===version && !force)return;
+  const r=UrlFetchApp.fetch(endpoint+'?detail=market',{method:'get',headers:{'x-dashboard-token':token},followRedirects:false,muteHttpExceptions:true});
+  if(r.getResponseCode()!==200)throw Error('Market detail unavailable');
+  const payload=JSON.parse(r.getContentText());
+  if(!payload||!Array.isArray(payload.rows)||payload.rows.length!==Number(h.live.eligible))throw Error('Market detail coverage mismatch');
+  const header=['Ticker','Exchange','Last price date','Close USD','Freshness','History status','First observed','Expected bars','Valid bars','Internal gaps','Trailing gaps','Invalid bars','Leading verified','Gap dates','Invalid dates'];
+  const data=payload.rows.map(row=>row.map((v,i)=>v==null?'':Array.isArray(v)?safeText(v.join(', ')):typeof v==='number'?v:safeText(v)));
+  if(!tab){tab=ss.insertSheet('MARKET HEALTH');tab.setFrozenRows(4);tab.setFrozenColumns(2);tab.setHiddenGridlines(true);}
+  if(tab.getMaxRows()<data.length+4)tab.insertRowsAfter(tab.getMaxRows(),data.length+4-tab.getMaxRows());
+  if(tab.getMaxColumns()<header.length)tab.insertColumnsAfter(tab.getMaxColumns(),header.length-tab.getMaxColumns());
+  const previous=tab.getLastRow();
+  tab.getRange('A1').setValue('MARKET DATA HEALTH — per ticker');
+  tab.getRange('A2').setValue('Snapshot: '+formatWib(payload.observed)+' | Expected session: '+safeText(payload.expected_session||'UNVERIFIED')+' | Audit: '+safeText(payload.audit_id||'PENDING'));
+  tab.getRange(4,1,1,header.length).setValues([header]).setBackground('#17365d').setFontColor('#ffffff').setFontWeight('bold');
+  if(data.length)tab.getRange(5,1,data.length,header.length).setValues(data);
+  if(previous>data.length+4)tab.getRange(data.length+5,1,previous-data.length-4,header.length).clearContent();
+  if(data.length)tab.getRange(5,4,data.length,1).setNumberFormat('0.00');
+  const filter=tab.getFilter();
+  if(filter&&filter.getRange().getNumRows()!==data.length+1)filter.remove();
+  if(!tab.getFilter()&&data.length)tab.getRange(4,1,data.length+1,header.length).createFilter();
+  tab.setColumnWidths(1,13,115);tab.setColumnWidth(14,260);tab.setColumnWidth(15,260);
+  p.setProperty('ICC_MARKET_DETAIL_VERSION',String(payload.audit_id||'pending')+':'+String(payload.expected_session||'unknown'));
+}
+
 function refreshDashboard(force) {
   const p=PropertiesService.getUserProperties(),id=p.getProperty('ICC_SHEET_ID'),token=p.getProperty('ICC_TOKEN'),endpoint=p.getProperty('ICC_ENDPOINT');
   if(!id||!token||!endpoint)return false;
@@ -172,8 +228,11 @@ function refreshDashboard(force) {
         throw Error('Invalid monitoring endpoint');
       const r=UrlFetchApp.fetch(endpoint,{method:'get',headers:{'x-dashboard-token':token},followRedirects:false,muteHttpExceptions:true});
       if(r.getResponseCode()!==200){sbDetail='Supabase HTTP '+r.getResponseCode()+'; prior data retained';throw Error('HTTP_FAILURE');}
-      writeSupabase(ss,JSON.parse(r.getContentText()));
+      const x=JSON.parse(r.getContentText());
+      writeSupabase(ss,x);
+      writeMarketHealth(ss,x.market_health);
       sbOk=true;sbDetail='Supabase OK';
+      try{refreshMarketDetail(ss,p,endpoint,token,x.market_health,force===true);}catch(_){sbDetail+='; market detail update failed (prior snapshot retained)';}
     }catch(_){ /* no credentials or provider body in logs */ }
     let gh=ghResult(p,force===true);
     if(gh.runs) {
