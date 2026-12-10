@@ -8,6 +8,7 @@ from .ingestion import canonical
 from .incremental import latest_rows
 from .analytics import fundamentals
 from .normalization import normalize
+from .financial import FACT_SCHEMA_VERSION
 from . import pipeline
 
 TABLES={"stocks","market_data","financials","news","screening","valuations","portfolio","watchlist","jobs","raw_storage_manifest"}
@@ -90,6 +91,9 @@ class SupabaseState:
         if old and old["object_path"]!=path:
             code,_=self.api.call("/storage/v1/object/"+quote(BUCKET+"/"+old["object_path"],safe="/"),"DELETE")
             if code not in (200,204,404):raise RuntimeError("old object cleanup failed; new snapshot remains verified")
+    def financial_schema_version(self,sid):
+        row=self.one('financials',{'stock_id':'eq.'+sid,'select':'data'})
+        return (row or {}).get('data',{}).get('fact_schema_version')
     def get(self,key,default=None):
         if key=="universe":
             j=self.job("universe-publish",{})
@@ -141,7 +145,7 @@ class SupabaseState:
                     self.upsert("market_data","stock_id",[dict(stock_id=sid,price_date=x["price_date"],close=x["close"],data=x)])
             else:
                 old=self.one("financials",{"stock_id":"eq."+sid}) or {}
-                self.upsert("financials","stock_id",[dict(stock_id=sid,period_end=max((x["end"] for x in val),default=None),filing_ids=old.get("filing_ids",[]),data={"fact_count":len(val),"annual_metrics":fundamentals(val),"normalized_latest":{k:{typ:seq[-1] for typ,seq in v.items() if seq} for k,v in normalize(val).items()}})])
+                self.upsert("financials","stock_id",[dict(stock_id=sid,period_end=max((x["end"] for x in val),default=None),filing_ids=old.get("filing_ids",[]),data={"fact_schema_version":FACT_SCHEMA_VERSION,"fact_count":len(val),"annual_metrics":fundamentals(val),"normalized_latest":{k:{typ:seq[-1] for typ,seq in v.items() if seq} for k,v in normalize(val).items()}})])
             return
         if key.startswith("filings/"):
             sid=key.split("/",1)[1]

@@ -12,7 +12,7 @@ from .valuation import margin_of_safety
 from .supabase_state import SupabaseState
 from .sources import yahoo_chart
 from .market import normalize_chart
-from .market_health import calendar
+from .market_health import calendar,valid
 from .incremental import latest_rows
 from .object_storage import DB_LIMIT
 from .ingestion import canonical
@@ -33,7 +33,7 @@ def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=No
         market=s.get("market/"+sid,[])
         market=[x for x in latest_rows("yahoo_daily",market).values() if x["price_date"]<=session]
         price=max(market,key=lambda x:x["price_date"]) if market else {}
-        a.update(price=price.get("close"),price_date=price.get("price_date"),expected_session=session,price_fresh=price.get("price_date")==session)
+        a.update(price=price.get("close"),price_date=price.get("price_date"),expected_session=session,price_fresh=price.get("price_date")==session and valid(price))
         provided=cfg if cfg.get("method") and cfg.get("scenarios") else None
         if provided:
             m=provided
@@ -44,7 +44,7 @@ def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=No
         if a["price_fresh"] and a["price"] and a["price"]>0:
             a["margin_of_safety"]=margin_of_safety(values["base"],a["price"])
             a["intrinsic_value_upside"]=values["base"]/a["price"]-1
-        try:a.update(returns(cfg,a["price"],session,a["price_date"]))
+        try:a.update(returns(cfg,a["price"],session,a["price_date"] if a["price_fresh"] else None))
         except (ValueError,KeyError,TypeError) as e:a.update(return_status="UNRESOLVED",return_reason=str(e))
     except (ValueError,KeyError,TypeError,ZeroDivisionError,RuntimeError,OSError,EOFError) as e:
         a["reason"]=str(e)[:400]

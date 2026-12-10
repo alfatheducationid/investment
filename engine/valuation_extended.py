@@ -62,6 +62,52 @@ def context(stock,facts,market,benchmark,day,macro,share_bridge):
       limitations=["historical scenarios are not management forecasts","provisional share basis and constant dilution","not a trade signal"])
     return facts,out
 
+def share_series(facts):
+    S=annual_series
+    for tags,instant in ((["WeightedAverageNumberOfDilutedSharesOutstanding","DilutedWeightedAverageShares"],False),(["WeightedAverageNumberOfSharesOutstandingBasic","BasicWeightedAverageShares"],False),(["CommonStockSharesOutstanding"],True)):
+        rows=S(facts,tags,"shares",instant)
+        if len(rows)>=3:return rows
+    return {}
+
+def operating_model(facts,out):
+    S=annual_series
+    shares=share_series(facts)
+    rev=S(facts,["RevenueFromContractWithCustomerExcludingAssessedTax","Revenues","SalesRevenueNet","Revenue"])
+    cfo=S(facts,["NetCashProvidedByUsedInOperatingActivities","CashFlowsFromUsedInOperatingActivities"])
+    cap=S(facts,["PaymentsToAcquirePropertyPlantAndEquipment","PurchaseOfPropertyAndEquipment","PurchaseOfPropertyPlantAndEquipment"])
+    interest=S(facts,["InterestExpense","InterestAndDebtExpense"])
+    tax=S(facts,["IncomeTaxExpenseBenefit","IncomeTaxExpenseContinuingOperations"])
+    ni=S(facts,["NetIncomeLoss","ProfitLoss"])
+    cash=S(facts,["CashAndCashEquivalentsAtCarryingValue","CashAndCashEquivalents"],instant=True)
+    noncurrent=S(facts,["LongTermDebtNoncurrent"],instant=True)
+    current=S(facts,["DebtCurrent"],instant=True)
+    ds=aligned_dates([rev,cfo,cap,interest,tax,ni],3)
+    d=ds[-1]
+    if any(d not in x for x in (shares,cash,noncurrent,current)):raise ValueError("explicit current/noncurrent debt, cash or shares unavailable")
+    if v(shares,d)<=0 or min(v(cash,d),v(noncurrent,d),v(current,d))<0:raise ValueError("invalid capital bridge")
+    tax_rates=[]
+    for z in ds:
+        pretax=v(ni,z)+v(tax,z)
+        if v(rev,z)<=0 or min(v(cap,z),v(interest,z))<0 or pretax<=0 or not 0<=v(tax,z)/pretax<=1:raise ValueError("invalid tax or operating cash flow basis")
+        tax_rates.append(v(tax,z)/pretax)
+    margins=[(v(cfo,z)-v(cap,z)+v(interest,z)*(1-t))/v(rev,z) for z,t in zip(ds,tax_rates)]
+    if min(margins)<=0:raise ValueError("nonpositive FCFF proxy")
+    debt=v(current,d)+v(noncurrent,d);netdebt=debt-v(cash,d)
+    if debt==0 and v(interest,d)>0:raise ValueError("interest/debt inconsistency")
+    kd=v(interest,d)/debt if debt else 0
+    if kd>1:raise ValueError("interest/debt inconsistency")
+    equity=out["price"]*v(shares,d);ke=out["cost_equity"]
+    wacc=(equity*ke+debt*kd*(1-tax_rates[-1]))/(equity+debt)
+    growth=[v(rev,y)/v(rev,x)-1 for x,y in zip(ds,ds[1:])]
+    g=max(0,min(median(growth),out["macro"]["risk_free"],wacc*.5))
+    scenarios={}
+    for label,rg,margin in zip(LABELS,pct(growth),pct(margins)):
+        revenue=v(rev,d);flows=[]
+        for i in range(1,6):
+            revenue*=1+rg+(g-rg)*i/5;flows.append(revenue*margin)
+        scenarios[label]=dict(cashflows=flows,discount_rate=wacc,terminal_growth=g,shares=v(shares,d),net_debt=netdebt)
+    return dict(out,method="FCFF",scenarios=scenarios,period_end=d,financial_evidence=evidence(dict(shares=shares,revenue=rev,cfo=cfo,capex=cap,interest=interest,tax=tax,net_income=ni,cash=cash,noncurrent_debt=noncurrent,current_debt=current),ds),assumption_basis=dict(growth_history=growth,fcff_proxy_margin_history=margins,terminal_growth=g,wacc=wacc,share_concept=shares[d]["tag"]),limitations=out["limitations"]+["current debt aggregate plus explicit noncurrent long-term debt; leases and preferred equity require review","FCFF proxy uses interest expense instead of cash interest","basic or outstanding shares when diluted history missing, dilution not modeled"])
+
 def cashflow_model(facts,out,profile):
     S=annual_series
     shares=S(facts,["WeightedAverageNumberOfDilutedSharesOutstanding","DilutedWeightedAverageShares"],"shares")
@@ -147,6 +193,7 @@ def build_extended(stock,profile,facts,market,benchmark,day,*,macro=MACRO,issuer
     facts2,out=context(stock2,facts2,market,benchmark,day,macro,sb)
     methods=[]
     if profile in ("reit","crypto","brokerage"):methods.append(("specialist",lambda:specialist(out,profile,config,day)))
+    if profile in ("general","growth"):methods.append(("FCFF alternative",lambda:operating_model(facts2,out)))
     if profile in ("general","growth","brokerage"):methods.append(("FCFE",lambda:cashflow_model(facts2,out,profile)))
     if profile in ("general","growth","cyclical","bank","insurance","brokerage"):methods.append(("equity",lambda:equity_model(facts2,out,profile)))
     if profile=="reit":methods.append(("DDM",lambda:dividend_model(facts2,out)))

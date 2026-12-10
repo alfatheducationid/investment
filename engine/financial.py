@@ -2,6 +2,7 @@
 from datetime import date
 from math import isfinite
 
+FACT_SCHEMA_VERSION="valuation-facts-v2"
 TAGS={
 "RevenueFromContractWithCustomerExcludingAssessedTax","Revenues","SalesRevenueNet",
 "NetIncomeLoss","ProfitLoss","OperatingIncomeLoss","Assets","Liabilities",
@@ -12,7 +13,8 @@ TAGS={
 "CommonStockSharesOutstanding","InterestExpense","IncomeTaxExpenseBenefit",
 "ProceedsFromIssuanceOfLongTermDebt","RepaymentsOfLongTermDebt","ProceedsFromRepaymentsOfShortTermDebt",
 "CommonStockDividendsPerShareDeclared","PaymentsOfDividendsPerShare","PurchaseOfPropertyAndEquipment",
-"PreferredStockValue","PreferredStockCarryingValue","MinorityInterest"
+"PreferredStockValue","PreferredStockCarryingValue","MinorityInterest",
+"WeightedAverageNumberOfSharesOutstandingBasic","DebtCurrent","InterestAndDebtExpense"
 }
 FORMS={"10-K","10-Q","20-F","40-F","10-K/A","10-Q/A","20-F/A","40-F/A","6-K","6-K/A"}
 

@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   stage:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.id == 48060876179 || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && contains(github.event.workflow_run.head_commit.message, '[production-cutover]'))
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.id == 48060876179 || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && (contains(github.event.workflow_run.head_commit.message, '[production-cutover]') || contains(github.event.workflow_run.head_commit.message, '[financial-schema]')))
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:

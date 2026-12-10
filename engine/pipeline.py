@@ -11,7 +11,7 @@ from .sources import fetch,sec_agent,sec_facts,sec_tickers,yahoo_chart
 from .universe import BASE,directory,reconcile,alias
 from .eligibility_v2 import classify,VERSION as ELIGIBILITY_VERSION
 from .market import normalize_chart
-from .financial import extract_facts,FORMS
+from .financial import extract_facts,FORMS,FACT_SCHEMA_VERSION
 from .history_policy import years_before
 from .incremental import delta,latest_rows,active_rows
 from .news import collect_news
@@ -147,7 +147,8 @@ def financial(s,r,day):
     if not cik:raise ValueError("CIK missing")
     old=s.get(k,[]);fkey="filings/"+sid;prior=s.get(fkey,[])
     current=filing_ids(submissions(cik))
-    if old and current and set(current).issubset(prior):
+    schema_current=not hasattr(s,'financial_schema_version') or s.financial_schema_version(sid)==FACT_SCHEMA_VERSION
+    if old and current and set(current).issubset(prior) and schema_current:
         s.put(k,active_rows("sec_facts",old,day));return dict(new=0,filing_changed=False)
     payload,url=sec_facts(cik)
     rows=extract_facts(payload,url,years_before(day,5).isoformat(),day.isoformat())["facts"]

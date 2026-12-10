@@ -19,6 +19,13 @@ def run(s,stage,day):
         from .market_health import run as market_health_run
         return market_health_run(s,stocks,day)
     job=s.get("jobs/"+stage,{})
+    if stage=="collect-financial":
+        from .financial import FACT_SCHEMA_VERSION
+        schema=s.get("jobs/financial-schema-refresh",{})
+        if not job.get("pending") and job.get("initial_complete") and schema.get("version")!=FACT_SCHEMA_VERSION:
+            job=dict(job,mode="maintenance",pending=sorted(stocks),results={},cycle=day.isoformat())
+            s.put("jobs/"+stage,job)
+            s.put("jobs/financial-schema-refresh",dict(version=FACT_SCHEMA_VERSION,status="QUEUED",target=len(stocks)))
     session=market_session(day) if stage=="collect-market" else None
     last_session=job.get("last_market_session")
     # Legacy coordinator used the release checkpoint for last completed session.
