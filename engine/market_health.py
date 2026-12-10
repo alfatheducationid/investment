@@ -1,0 +1,141 @@
+"""Completed US trading-session audit and bounded repair; no new tables.
+Full-window coverage is not asserted when the listing start is unknown.
+"""
+import json,time
+from datetime import datetime,date,timedelta,timezone
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from math import isfinite
+from .history_policy import years_before
+from .incremental import latest_rows
+VERSION="market-health-v1"
+CHUNK=400
+def calendar(now=None):
+    import exchange_calendars as xc
+    now=now or datetime.now(timezone.utc)
+    day=now.date()
+    start=years_before(day,5)
+    # NYSE, Nasdaq and NYSE American share the regular US equity session dates.
+    # Listing-specific suspensions or extraordinary deviations require evidence.
+    cal=xc.get_calendar("XNYS",start=str(start-timedelta(days=7)),end=str(day+timedelta(days=21)))
+    rows=[(x.strftime("%Y-%m-%d"),cal.session_close(x).isoformat()) for x in cal.sessions_in_range(str(start),str(day+timedelta(days=14)))]
+    sessions=[d for d,c in rows if datetime.fromisoformat(c)<=now]
+    if not sessions:raise RuntimeError("calendar has no completed sessions")
+    return dict(version=VERSION,calendar_source="exchange_calendars XNYS "+xc.__version__,as_of=now.isoformat(),window_start=str(start),sessions=sessions,expected_session=sessions[-1],future_sessions=[dict(date=d,close=c) for d,c in rows if d>sessions[-1]])
+def positive(x):return isinstance(x,(int,float)) and not isinstance(x,bool) and isfinite(x) and x>0
+def valid(x):
+    return all(positive(x.get(k)) for k in ("open","high","low","close","adjusted_close")) and x["high"]>=max(x["open"],x["close"],x["low"]) and x["low"]<=min(x["open"],x["close"],x["high"]) and isinstance(x.get("volume"),(int,float)) and isfinite(x["volume"]) and x["volume"]>=0
+def inspect(stock,rows,sessions,sha=None):
+    session=sessions[-1]; start=sessions[0]
+    bars=latest_rows("yahoo_daily",rows)
+    raw={k[0]:v for k,v in bars.items() if start<=k[0]<=session}
+    observed=sorted(set(raw)&set(sessions))
+    good={d for d in observed if valid(raw[d])}
+    first=observed[0] if observed else None
+    last=observed[-1] if observed else None
+    # Only explicit, verified security-level trading-start evidence is accepted.
+    listing=stock.get("verified_listing_start") if stock.get("listing_start_verified") is True else None
+    if listing:
+        try:date.fromisoformat(listing)
+        except (ValueError,TypeError):listing=None
+    anchor=max(start,listing) if listing else first
+    leading_known=bool(listing or first==start)
+    expected=[d for d in sessions if anchor and anchor<=d<=session]
+    absent=[d for d in expected if d not in raw]
+    invalid=[d for d in expected if d in raw and d not in good]
+    internal=[d for d in absent if last and d<=last]
+    trailing=[d for d in absent if last and d>last]
+    recent=[d for d in sessions[-201:] if (not anchor or d>=anchor) and d not in good]
+    freshness="MISSING" if not observed else "FRESH" if session in good else "INVALID" if session in raw else "STALE"
+    history="NO_DATA" if not observed else "GAPS" if internal or invalid else "LEADING_UNVERIFIED" if not leading_known else "COMPLETE" if not trailing else "TRAILING_MISSING"
+    return dict(id=stock["id"],ticker=stock["ticker"],exchange=stock.get("exchange"),hash=sha,first=first,last=last,
+      close=raw[last]["close"] if last and positive(raw[last].get("close")) else None,
+      freshness=freshness,history=history,leading_verified=leading_known,expected=len(expected),available=len(good&set(expected)),
+      missing=len(absent),internal=len(internal),trailing=len(trailing),invalid=len(invalid),
+      gap_dates=internal,invalid_dates=invalid,recent_missing=len(recent),unexpected_dates=len(set(raw)-set(sessions)))
+def read_one(s,stock,manifests,cal,old):
+    m=manifests.get("market/"+stock["id"]);sha=m["payload_sha256"] if m else None
+    if old and old.get("hash")==sha and old.get("freshness")!="READ_ERROR":return old
+    try:return inspect(stock,s.download(m) if m else [],cal["sessions"],sha)
+    except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError):
+        return dict(id=stock["id"],ticker=stock["ticker"],exchange=stock.get("exchange"),hash=sha,freshness="READ_ERROR",history="UNVERIFIED",first=None,last=None,close=None,expected=None,available=None,missing=None,internal=None,trailing=None,invalid=None,gap_dates=[],invalid_dates=[],recent_missing=None,leading_verified=False)
+def load_details(s,summary):
+    result={}
+    for i in range(summary.get("chunks",0)):
+        x=s.get("jobs/market-health-"+str(summary["slot"])+"-"+str(i),{})
+        if x.get("audit_id")!=summary.get("audit_id"):return {}
+        result.update({r["id"]:r for r in x["rows"]})
+    return result
+def publish(s,stocks,cal,rows,prior,repair):
+    from .pipeline import digest
+    slot=1-int(prior.get("slot",1));ordered=sorted(rows,key=lambda r:r["id"])
+    audit_id=digest([cal["as_of"],[(r["id"],r.get("hash"),r["freshness"],r["history"]) for r in ordered],repair])
+    for i in range(0,len(ordered),CHUNK):
+        s.put("jobs/market-health-"+str(slot)+"-"+str(i//CHUNK),dict(audit_id=audit_id,rows=ordered[i:i+CHUNK]))
+    f=Counter(r["freshness"] for r in rows); hist=Counter(r["history"] for r in rows)
+    summary=dict(version=VERSION,slot=slot,audit_id=audit_id,chunks=(len(rows)+CHUNK-1)//CHUNK,
+      observed=datetime.now(timezone.utc).isoformat(),calendar={k:v for k,v in cal.items() if k!="sessions"},
+      generation=s.get("jobs/universe-publish",{}).get("generation"),eligible=len(stocks),audited=len(rows),freshness=dict(f),history=dict(hist),
+      latest_stored=max((r["last"] for r in rows if r.get("last")),default=None),
+      expected_bars=sum(r.get("expected") or 0 for r in rows),available_bars=sum(r.get("available") or 0 for r in rows),
+      internal_missing_bars=sum(r.get("internal") or 0 for r in rows),trailing_missing_bars=sum(r.get("trailing") or 0 for r in rows),
+      invalid_bars=sum(r.get("invalid") or 0 for r in rows),stocks_with_gaps=sum(bool((r.get("internal") or 0)+(r.get("invalid") or 0)) for r in rows),
+      repair=repair)
+    s.put("jobs/market-health",summary)
+    return summary
+def audit(s,stocks,cal,old=None):
+    prior=s.get("jobs/market-health",{})
+    if old is None:
+        prev=prior.get("calendar",{})
+        old=load_details(s,prior) if prev.get("expected_session")==cal["expected_session"] and prev.get("window_start")==cal["window_start"] and prev.get("version")==VERSION else {}
+    manifests={m["state_key"]:m for m in s.rows("raw_storage_manifest",{"select":"state_key,stock_id,object_path,payload_sha256,compressed_bytes,record_count"},order="state_key.asc") if m["state_key"].startswith("market/") and m["stock_id"] in stocks}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        rows=list(pool.map(lambda st:read_one(s,st,manifests,cal,old.get(st["id"])),stocks.values()))
+    return rows
+def priority(r):
+    if r["freshness"]=="MISSING":return 0
+    if r["freshness"] in ("STALE","INVALID","READ_ERROR"):return 1
+    if r["history"]=="GAPS":return 2
+    return 3
+def run(s,stocks,day,*,limit=1000,budget=5*3600):
+    from . import pipeline
+    deadline=time.monotonic()+budget;cal=calendar();session=cal["expected_session"]
+    gen=s.get("jobs/universe-publish",{}).get("generation")
+    old=s.get("jobs/market-health",{})
+    job=s.get("jobs/collect-market",{})
+    # A new session resets retry eligibility, not historical initial attempts.
+    retry=s.get("jobs/market-health-repair",{})
+    if retry.get("session")!=session or retry.get("generation")!=gen:
+        retry=dict(session=session,generation=gen,attempted=[],outcomes={})
+    seen=set(retry["attempted"]);attempted_initial=set(job.get("attempted_initial",[]))&set(stocks)
+    rows=audit(s,stocks,cal)
+    todo=[r for r in sorted(rows,key=lambda r:(priority(r),r.get("last") or "",r["id"])) if (priority(r)<3 or r["id"] not in attempted_initial) and r["id"] not in seen]
+    summary=publish(s,stocks,cal,rows,old,dict(session=session,attempted=len(seen),pending=len(todo),status="AUDITED"))
+    print(json.dumps(dict(stage="market_health_audit",summary={k:v for k,v in summary.items() if k!="calendar"})),flush=True)
+    # The latest completed session may be today's session after close.
+    cutoff=max(day,date.fromisoformat(session)+timedelta(days=1))
+    processed=0;results=dict(job.get("results",{})) if job.get("market_health_session")==session else {}
+    for r in todo[:limit]:
+        if time.monotonic()>=deadline:break
+        sid=r["id"]
+        try:
+            result=pipeline.market(s,stocks[sid],cutoff,force_full=r["freshness"] in ("MISSING","READ_ERROR") or r["history"]=="GAPS",expected_session=session)
+            result=dict(result,status="OK" if result["last"]==session else "FAILED")
+            if result["status"]!="OK":result["reason"]="latest session unavailable from provider"
+        except (ValueError,RuntimeError,KeyError,TypeError,OSError,EOFError) as e:result=dict(status="FAILED",reason=str(e)[:160])
+        seen.add(sid);attempted_initial.add(sid);retry["outcomes"][sid]=result;results[sid]=result;processed+=1
+        retry["attempted"]=sorted(seen)
+        if processed%25==0:
+            s.put("jobs/market-health-repair",retry)
+    s.put("jobs/market-health-repair",retry)
+    # Re-audit only changed archives, then publish the new verified detail set.
+    rows=audit(s,stocks,cal,{r["id"]:r for r in rows})
+    pending=[r["id"] for r in rows if (priority(r)<3 or r["id"] not in attempted_initial) and r["id"] not in seen]
+    unresolved=sum(priority(r)<3 for r in rows)
+    if s.get("jobs/universe-publish",{}).get("generation")!=gen:raise RuntimeError("universe changed during market audit")
+    summary=publish(s,stocks,cal,rows,summary,dict(session=session,attempted=len(seen),pending=len(pending),unresolved=unresolved,retry_next_session=sum(priority(r)<3 and r["id"] in seen for r in rows),status="REPAIR_PENDING" if pending else "UNRESOLVED" if unresolved else "DONE"))
+    job.update(mode="maintenance" if attempted_initial==set(stocks) else "initial",cycle=str(day),market_health_session=session,attempted_initial=sorted(attempted_initial),initial_complete=attempted_initial==set(stocks),pending=pending,results=results,last_attempted_market_session=session)
+    # Do not call a mixed-date or failed collection an all-fresh session.
+    if summary["freshness"].get("FRESH",0)==len(stocks):job["last_market_session"]=session
+    s.put("jobs/collect-market",job)
+    return dict(status="MARKET_HEALTH",processed=processed,pending=len(pending),freshness=summary["freshness"],history=summary["history"],audit_id=summary["audit_id"],initial_complete=job["initial_complete"])

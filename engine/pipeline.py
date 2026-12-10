@@ -119,12 +119,12 @@ def queue(s,kind,day,ids):
         return dict(mode="initial",pending=new,attempted_initial=j.get("attempted_initial",[]),initial_complete=False,results={},cycle=day)
     if j.get("cycle")==day:return j
     return dict(mode="maintenance",pending=ids,attempted_initial=j.get("attempted_initial",[]),initial_complete=True,results={},cycle=day)
-def market(s,r,day):
+def market(s,r,day,*,force_full=False,expected_session=None):
     sid=r["id"];k="market/"+sid;old=s.get(k,[])
     symbol=r["ticker"].replace(".","-")
     start=years_before(day,5).isoformat()
     latest=latest_rows("yahoo_daily",old)
-    full=not latest or max(x[0] for x in latest)<(day-timedelta(days=25)).isoformat()
+    full=force_full or not latest or max(x[0] for x in latest)<(day-timedelta(days=25)).isoformat()
     def pull(full):
         if full:p,url=yahoo_chart(symbol,5)
         else:
@@ -141,7 +141,7 @@ def market(s,r,day):
     if not full and any((x["dividends"],x["split_factor"])!=(latest.get((x["price_date"],),{}).get("dividends",0),latest.get((x["price_date"],),{}).get("split_factor",1)) for x in rows):rows=pull(True)
     changes=delta("yahoo_daily",rows,old)
     s.put(k,active_rows("yahoo_daily",old+changes,day))
-    return dict(new=len(changes),last=rows[-1]["price_date"])
+    return dict(new=len(changes),last=rows[-1]["price_date"],expected_session=expected_session)
 def financial(s,r,day):
     sid=r["id"];k="financial/"+sid;cik=r.get("cik")
     if not cik:raise ValueError("CIK missing")

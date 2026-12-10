@@ -43,7 +43,7 @@ def read_metrics(s,stock,manifests,prior=None):
     row["source_dates"]=dict(financial_period=row["fundamental_metrics"].get("period_end"),market_date=row["technical_metrics"].get("price_date"))
     return row
 
-def apply_ranking(rows,day,prior_by_id=None):
+def apply_ranking(rows,day,prior_by_id=None,expected_session=None):
     prior_by_id=prior_by_id or {}
     groups=defaultdict(list)
     for r in rows:
@@ -52,8 +52,8 @@ def apply_ranking(rows,day,prior_by_id=None):
             groups[d].append(dict(stock_id=r["stock_id"],sic=r["sic"],sector=r["sector"],metrics=t))
     # Only one market-date cohort can receive comparable current-cycle ranks.
     # Use the most recent observed cohort, explicitly report its date/coverage.
-    session=max(groups,default=None)
-    candidates=evaluate_scores(groups[session]) if session else {}
+    session=expected_session or max(groups,default=None)
+    candidates=evaluate_scores(groups.get(session,[])) if session else {}
     score_metrics(rows,{})
     for r in rows:
         sid=r["stock_id"];t=r["technical_metrics"];f=r["fundamental"]
@@ -72,6 +72,9 @@ def apply_ranking(rows,day,prior_by_id=None):
             r["technical_status"]="STALE_MARKET_COHORT"
         elif t:
             r["technical_status"]="INSUFFICIENT_TECHNICAL_PEERS"
+        r["expected_market_session"]=session
+        r["price_freshness"]="FRESH" if t.get("price_date")==session and session else "STALE" if t.get("price_date") else "MISSING"
+        r["entry_price_usable"]=False # all current research remains provisional
         F,T=f["score"],r["technical"]["score"]
         if r["data_errors"].get("market") or r["data_errors"].get("financial"):
             r["status"]="collection_read_error"
@@ -122,7 +125,8 @@ def run(s,day):
             rows.append(r)
             if n%1000==0:print(json.dumps(dict(stage="progress",attempted=n,eligible=len(stocks))),flush=True)
     if len(rows)!=len(stocks) or {r["stock_id"] for r in rows}!=set(stocks):raise RuntimeError("screen coverage mismatch")
-    result=apply_ranking(rows,day,prior)
+    from .market_health import calendar
+    result=apply_ranking(rows,day,prior,expected_session=calendar()["expected_session"])
     result.update(cycle=cycle,universe_generation=generation,assessment_complete=True,
       # Existing approved model gate stays false; provisional consumers use
       # provisional_ready explicitly instead of treating candidate as approved.

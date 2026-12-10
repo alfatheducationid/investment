@@ -15,6 +15,9 @@ def run(s,stage,day):
     if stage=="universe":
         return pipeline.universe(s)
     stocks,unmapped=pipeline.news_universe(s) if stage=="collect-news" else (pipeline.eligible(s),[])
+    if stage=="collect-market":
+        from .market_health import run as market_health_run
+        return market_health_run(s,stocks,day)
     job=s.get("jobs/"+stage,{})
     session=market_session(day) if stage=="collect-market" else None
     last_session=job.get("last_market_session")

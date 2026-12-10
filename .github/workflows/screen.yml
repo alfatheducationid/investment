@@ -35,6 +35,9 @@ jobs:
       - name: Offline tests before publication
         if: github.event_name != 'workflow_dispatch' || inputs.mode == 'live'
         run: python -m unittest discover -s tests -v
+      - name: Install exchange calendar
+        if: github.event_name != 'workflow_dispatch' || inputs.mode == 'live'
+        run: pip install exchange-calendars==4.13.2
       - name: Live provisional SCREEN
         if: github.event_name != 'workflow_dispatch' || inputs.mode == 'live'
         env:
