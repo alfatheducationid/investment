@@ -97,7 +97,7 @@ def priority(r):
     if r["freshness"] in ("STALE","INVALID","READ_ERROR"):return 1
     if r["history"]=="GAPS":return 2
     return 3
-def run(s,stocks,day,*,limit=1000,budget=5*3600):
+def run_batch(s,stocks,day,*,limit=1000,budget=5*3600,workers=4):
     from . import pipeline
     deadline=time.monotonic()+budget;cal=calendar();session=cal["expected_session"]
     gen=s.get("jobs/universe-publish",{}).get("generation")
@@ -115,18 +115,28 @@ def run(s,stocks,day,*,limit=1000,budget=5*3600):
     # The latest completed session may be today's session after close.
     cutoff=max(day,date.fromisoformat(session)+timedelta(days=1))
     processed=0;results=dict(job.get("results",{})) if job.get("market_health_session")==session else {}
-    for r in todo[:limit]:
-        if time.monotonic()>=deadline:break
+    def repair_one(r):
         sid=r["id"]
         try:
             result=pipeline.market(s,stocks[sid],cutoff,force_full=r["freshness"] in ("MISSING","READ_ERROR") or r["history"]=="GAPS",expected_session=session)
             result=dict(result,status="OK" if result["last"]==session else "FAILED")
             if result["status"]!="OK":result["reason"]="latest session unavailable from provider"
         except (ValueError,RuntimeError,KeyError,TypeError,OSError,EOFError) as e:result=dict(status="FAILED",reason=str(e)[:160])
-        seen.add(sid);attempted_initial.add(sid);retry["outcomes"][sid]=result;results[sid]=result;processed+=1
-        retry["attempted"]=sorted(seen)
-        if processed%25==0:
-            s.put("jobs/market-health-repair",retry)
+        return sid,result
+
+    paused=False
+    chunk=todo[:limit]
+    # Distinct tickers, single shared source rate limiter, main-thread checkpoint.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for pos in range(0,len(chunk),workers):
+            if time.monotonic()>=deadline:break
+            batch=list(pool.map(repair_one,chunk[pos:pos+workers]))
+            for sid,result in batch:
+                seen.add(sid);attempted_initial.add(sid);retry["outcomes"][sid]=result;results[sid]=result;processed+=1
+            retry["attempted"]=sorted(seen)
+            if processed%25<workers:s.put("jobs/market-health-repair",retry)
+            if any("HTTP 429" in r.get("reason","") or "extended cooldown" in r.get("reason","") for _,r in batch):
+                paused=True;break
     s.put("jobs/market-health-repair",retry)
     # Re-audit only changed archives, then publish the new verified detail set.
     rows=audit(s,stocks,cal,{r["id"]:r for r in rows})
@@ -138,4 +148,15 @@ def run(s,stocks,day,*,limit=1000,budget=5*3600):
     # Do not call a mixed-date or failed collection an all-fresh session.
     if summary["freshness"].get("FRESH",0)==len(stocks):job["last_market_session"]=session
     s.put("jobs/collect-market",job)
-    return dict(status="MARKET_HEALTH",processed=processed,pending=len(pending),freshness=summary["freshness"],history=summary["history"],audit_id=summary["audit_id"],initial_complete=job["initial_complete"])
+    return dict(status="MARKET_HEALTH",processed=processed,pending=len(pending),freshness=summary["freshness"],history=summary["history"],audit_id=summary["audit_id"],initial_complete=job["initial_complete"],paused=paused)
+
+def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=4):
+    """Drain all remaining batches within one bounded invocation."""
+    deadline=time.monotonic()+budget
+    total=0
+    while True:
+        result=run_batch(s,stocks,day,limit=limit,budget=max(0,deadline-time.monotonic()),workers=workers)
+        total+=result["processed"]
+        print(json.dumps(dict(stage="repair_batch",processed=total,pending=result["pending"],freshness=result["freshness"])),flush=True)
+        if not result["pending"] or not result["processed"] or result.get("paused") or time.monotonic()>=deadline:
+            return dict(result,processed=total)
