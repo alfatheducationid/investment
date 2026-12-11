@@ -23,6 +23,8 @@ jobs:
       group: investment-market-production
       cancel-in-progress: false
     if: github.event_name != 'workflow_run' || github.event.workflow_run.id == 48060876179 || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && (contains(github.event.workflow_run.head_commit.message, '[production-cutover]') || contains(github.event.workflow_run.head_commit.message, '[market-health]')))
+    outputs:
+      paused: ${{ steps.repair.outputs.paused }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
@@ -79,16 +81,6 @@ jobs:
                   out.write(k+"="+str(r.get(k,0))+"\n")
               out.write("paused="+str(bool(r.get("paused"))).lower()+"\n")
           PY
-      - name: Recover from transient Supabase read failure
-        if: failure() && steps.repair.outputs.transient_failure == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CONTINUATION: ${{ inputs.continuation || '0' }}
-        run: |
-          if [[ "$CONTINUATION" =~ ^[0-5]$ ]] && (( CONTINUATION < 5 )); then
-            sleep 60
-            gh workflow run collect-market.yml --ref main -f continuation="$((CONTINUATION+1))"
-          fi
       - name: Continue pending repair without waiting for cron
         if: steps.repair.outcome == 'success' && steps.repair.outputs.paused != 'true'
         env:
@@ -99,4 +91,28 @@ jobs:
         run: |
           if [[ "$PENDING" =~ ^[0-9]+$ && "$PROCESSED" =~ ^[0-9]+$ && "$CONTINUATION" =~ ^[0-5]$ ]] && (( PENDING > 0 && PROCESSED > 0 && CONTINUATION < 5 )); then
             gh workflow run collect-market.yml --ref main -f continuation="$((CONTINUATION+1))"
+          fi
+
+  retry-after-failure:
+    # Separate job: the 30-minute delay does not hold the market writer lock.
+    # The retry is a fresh invocation and resumes existing checkpoints.
+    needs: stage
+    if: ${{ always() && (needs.stage.result == 'failure' || (needs.stage.result == 'success' && needs.stage.outputs.paused == 'true')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Retry collector after 30 minutes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTINUATION: ${{ inputs.continuation || '0' }}
+        run: |
+          if [[ "$CONTINUATION" =~ ^[0-5]$ ]] && (( CONTINUATION < 5 )); then
+            echo "Collector failed or paused; retrying in 30 minutes."
+            sleep 1800
+            gh workflow run collect-market.yml --ref main -f continuation="$((CONTINUATION+1))"
+          else
+            echo "Automatic continuation limit reached; regular schedule remains enabled."
           fi
