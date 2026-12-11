@@ -215,6 +215,58 @@ function refreshMarketDetail(ss,p,endpoint,token,h,force) {
   p.setProperty('ICC_MARKET_DETAIL_VERSION',String(payload.audit_id||'pending')+':'+String(payload.expected_session||'unknown'));
 }
 
+
+function writeFinancialHealth(ss,h) {
+  if(!h)return;
+  const n=Number(h.eligible||0), d=ss.getSheetByName('DASHBOARD');
+  const rows=[
+    ['FINANCIAL DATA HEALTH','STOCKS','DEFINITION'],
+    ['Latest periodic filing',Number(h.latest_periodic||0),'SEC accession & period matched, checked within 24h'],
+    ['Not latest (confirmed)',Number(h.stale||0),'Stored report period older than latest SEC periodic report'],
+    ['Missing financial data',Number(h.missing||0),'No financial snapshot'],
+    ['Freshness unverified',Number(h.unverified||0),'Not checked recently or filing evidence incomplete'],
+    ['Latest annual scoring basis',Number(h.annual_latest||0),'Annual metric basis matches SEC annual report'],
+    ['Stale annual scoring basis',Number(h.annual_stale||0),'Annual metrics use older report'],
+    ['Annual basis unverified',Number(h.annual_unverified||0),'Annual report comparison unavailable'],
+    ['Required metrics complete',Number(h.metrics_complete||0),'All current profile factors populated; not full financial statement coverage'],
+    ['Required metrics missing',Number(h.metrics_incomplete||0),'At least one profile factor missing'],
+    ['Metric coverage unverified',Number(h.metrics_unverified||0),'No current metric audit'],
+    ['Latest + complete annual',Number(h.annual_latest_and_complete||0),'Current periodic & annual report, complete profile metrics; foreign interim excluded'],
+    ['Foreign interim unverified',Number(h.foreign_interim_unverified||0),'20-F/40-F issuer; 6-K contents not independently audited'],
+    ['Expanded facts collected',Number(h.expanded||0),'Current collector schema; not freshness proof'],
+    ['Pending financial queue',Number(h.pending||0),'Remaining collection candidates']
+  ];
+  d.getRange('E23:G37').setValues(rows);
+  d.getRange('F24:F37').setNumberFormat('#,##0');
+  d.getRange('E23:G23').setBackground('#17365d').setFontColor('#ffffff').setFontWeight('bold');
+}
+function refreshFinancialDetail(ss,p,endpoint,token,h,force) {
+  if(!h)return;
+  const last=Number(p.getProperty('ICC_FINANCIAL_DETAIL_SYNC')||0);
+  if(!force && Date.now()-last<15*60*1000 && ss.getSheetByName('FINANCIAL HEALTH'))return;
+  const r=UrlFetchApp.fetch(endpoint+'?detail=financial',{method:'get',headers:{'x-dashboard-token':token},followRedirects:false,muteHttpExceptions:true});
+  if(r.getResponseCode()!==200)throw Error('Financial detail unavailable');
+  const payload=JSON.parse(r.getContentText());
+  if(!payload||!Array.isArray(payload.rows)||payload.rows.length!==Number(h.eligible))throw Error('Financial detail coverage mismatch');
+  let tab=ss.getSheetByName('FINANCIAL HEALTH');
+  if(!tab){tab=ss.insertSheet('FINANCIAL HEALTH');tab.setFrozenRows(4);tab.setFrozenColumns(2);tab.setHiddenGridlines(true);}
+  const header=['Ticker','Exchange','Stored period','Latest SEC period','Form','Filing date','SEC check timestamp','Filing freshness','Annual scoring basis','Latest annual period','Annual freshness','Metric coverage','Missing profile factors','Foreign interim unverified','Expanded facts'];
+  const data=payload.rows.map(row=>row.map(v=>v==null?'':Array.isArray(v)?safeText(v.join(', ')):typeof v==='boolean'||typeof v==='number'?v:safeText(v)));
+  if(tab.getMaxRows()<data.length+4)tab.insertRowsAfter(tab.getMaxRows(),data.length+4-tab.getMaxRows());
+  if(tab.getMaxColumns()<header.length)tab.insertColumnsAfter(tab.getMaxColumns(),header.length-tab.getMaxColumns());
+  const previous=tab.getLastRow();
+  tab.getRange('A1').setValue('FINANCIAL DATA HEALTH — per ticker');
+  tab.getRange('A2').setValue('Snapshot: '+formatWib(payload.observed)+' | SEC check valid for 24 hours');
+  tab.getRange(4,1,1,header.length).setValues([header]).setBackground('#17365d').setFontColor('#ffffff').setFontWeight('bold');
+  if(data.length)tab.getRange(5,1,data.length,header.length).setValues(data);
+  if(previous>data.length+4)tab.getRange(data.length+5,1,previous-data.length-4,header.length).clearContent();
+  const filter=tab.getFilter();
+  if(filter&&filter.getRange().getNumRows()!==data.length+1)filter.remove();
+  if(!tab.getFilter()&&data.length)tab.getRange(4,1,data.length+1,header.length).createFilter();
+  tab.setColumnWidths(1,15,135);tab.setColumnWidth(13,300);
+  p.setProperty('ICC_FINANCIAL_DETAIL_SYNC',String(Date.now()));
+}
+
 function refreshDashboard(force) {
   const p=PropertiesService.getUserProperties(),id=p.getProperty('ICC_SHEET_ID'),token=p.getProperty('ICC_TOKEN'),endpoint=p.getProperty('ICC_ENDPOINT');
   if(!id||!token||!endpoint)return false;
@@ -231,8 +283,10 @@ function refreshDashboard(force) {
       const x=JSON.parse(r.getContentText());
       writeSupabase(ss,x);
       writeMarketHealth(ss,x.market_health);
+      writeFinancialHealth(ss,x.financial_health);
       sbOk=true;sbDetail='Supabase OK';
       try{refreshMarketDetail(ss,p,endpoint,token,x.market_health,force===true);}catch(_){sbDetail+='; market detail update failed (prior snapshot retained)';}
+      try{refreshFinancialDetail(ss,p,endpoint,token,x.financial_health,force===true);}catch(_){sbDetail+='; financial detail update failed (prior snapshot retained)';}
     }catch(_){ /* no credentials or provider body in logs */ }
     let gh=ghResult(p,force===true);
     if(gh.runs) {
