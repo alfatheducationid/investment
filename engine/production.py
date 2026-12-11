@@ -26,6 +26,12 @@ def run(s,stage,day):
             job=dict(job,mode="maintenance",pending=sorted(stocks),results={},cycle=day.isoformat())
             s.put("jobs/"+stage,job)
             s.put("jobs/financial-schema-refresh",dict(version=FACT_SCHEMA_VERSION,status="QUEUED",target=len(stocks)))
+    if stage=="collect-financial" and hasattr(s,"save_financial_health") and not job.get("pending") and job.get("cycle")==day.isoformat():
+        from .financial_health import retryable
+        retry=[sid for sid,x in job.get("results",{}).items() if sid in stocks and x.get("status")=="FAILED" and retryable(x.get("reason"))]
+        if retry:
+            job=dict(job,pending=sorted(retry),mode="maintenance")
+            s.put("jobs/"+stage,job)
     session=market_session(day) if stage=="collect-market" else None
     last_session=job.get("last_market_session")
     # Legacy coordinator used the release checkpoint for last completed session.
@@ -44,6 +50,10 @@ def run(s,stage,day):
         j=s.get("jobs/"+stage,{})
         j["last_market_session"]=session
         s.put("jobs/"+stage,j)
+    if stage=="collect-financial":
+        from .financial_health import retryable
+        final=s.get("jobs/"+stage,{})
+        result["retryable"]=sum(x.get("status")=="FAILED" and retryable(x.get("reason")) for x in final.get("results",{}).values())
     return dict(status="COLLECTION",stage=stage,**result,unmapped_portfolio_ids=unmapped)
 def main():
     p=argparse.ArgumentParser();p.add_argument("stage",choices=["universe",*COLLECTORS]);a=p.parse_args()

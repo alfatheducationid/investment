@@ -36,6 +36,7 @@ def growth(a,b):return ratio(a-b,b) if a is not None and b is not None and a>=0 
 def fact_series(facts,tags,annual=True):
     # Keep one taxonomy and concept; latest annual filing wins only when
     # observations agree at the same filing date. No mixed-period growth.
+    candidates=[]
     for tag in tags:
         groups=defaultdict(list)
         for x in facts:
@@ -56,8 +57,10 @@ def fact_series(facts,tags,annual=True):
             filed=max(x["filed"] for x in items)
             latest=[x for x in items if x["filed"]==filed]
             if len({(x.get("start"),x["value"]) for x in latest})==1:result[end]=latest[0]["value"]
-        if result:return result
-    return {}
+        if result:candidates.append(result)
+    # Prefer the latest comparable annual period, rather than an obsolete
+    # XBRL tag with earlier observations. Preserve a single concept series.
+    return max(candidates,key=lambda x:(max(x),len(x)),default={})
 def fundamentals(facts):
     rev=fact_series(facts,["RevenueFromContractWithCustomerExcludingAssessedTax","Revenues","SalesRevenueNet","Revenue"])
     if not rev:return {}

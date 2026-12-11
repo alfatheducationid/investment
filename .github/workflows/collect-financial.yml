@@ -4,18 +4,26 @@ on:
   schedule:
     - cron: '27 * * * *'
   workflow_dispatch:
+    inputs:
+      continuation:
+        description: Bounded retry count
+        required: false
+        default: '0'
   workflow_run:
     workflows: [TEST]
     types: [completed]
     branches: [main]
 permissions:
   contents: read
-  actions: read
-concurrency:
-  group: investment-sec-production
-  cancel-in-progress: false
+  actions: write
 jobs:
   stage:
+    concurrency:
+      group: investment-sec-production
+      cancel-in-progress: false
+    outputs:
+      pending: ${{ steps.collect.outputs.pending }}
+      retryable: ${{ steps.collect.outputs.retryable }}
     if: github.event_name != 'workflow_run' || github.event.workflow_run.id == 48060876179 || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && (contains(github.event.workflow_run.head_commit.message, '[production-cutover]') || contains(github.event.workflow_run.head_commit.message, '[financial-schema]')))
     runs-on: ubuntu-latest
     timeout-minutes: 350
@@ -48,4 +56,30 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python -m engine.production collect-financial
+        id: collect
+        run: |
+          set -o pipefail
+          python -m engine.production collect-financial | tee "$RUNNER_TEMP/financial-result.log"
+          python - "$RUNNER_TEMP/financial-result.log" <<'PY'
+          import json,os,sys
+          with open(sys.argv[1]) as f:
+              r=json.loads([x for x in f if x.strip()][-1])
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              for k in ("pending","retryable"):
+                  out.write(k+"="+str(r.get(k,0))+"\n")
+          PY
+  retry-after-failure:
+    needs: stage
+    if: ${{ always() && (needs.stage.result == 'failure' || (needs.stage.result == 'success' && (needs.stage.outputs.pending != '' && needs.stage.outputs.pending != '0' || needs.stage.outputs.retryable != '' && needs.stage.outputs.retryable != '0'))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Retry financial collection after 30 minutes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTINUATION: ${{ inputs.continuation || '0' }}
+        run: |
+          if [[ "$CONTINUATION" =~ ^[0-5]$ ]] && (( CONTINUATION < 5 )); then
+            sleep 1800
+            gh workflow run collect-financial.yml --ref main -f continuation="$((CONTINUATION+1))"
+          fi

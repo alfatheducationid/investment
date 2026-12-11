@@ -146,10 +146,15 @@ def financial(s,r,day):
     sid=r["id"];k="financial/"+sid;cik=r.get("cik")
     if not cik:raise ValueError("CIK missing")
     old=s.get(k,[]);fkey="filings/"+sid;prior=s.get(fkey,[])
-    current=filing_ids(submissions(cik))
+    submission=submissions(cik)
+    current=filing_ids(submission)
+    from .financial_health import audit
     schema_current=not hasattr(s,'financial_schema_version') or s.financial_schema_version(sid)==FACT_SCHEMA_VERSION
-    if old and current and set(current).issubset(prior) and schema_current:
-        s.put(k,active_rows("sec_facts",old,day));return dict(new=0,filing_changed=False)
+    health=audit(r,submission,old,day) if old and hasattr(s,"save_financial_health") else None
+    if old and current and set(current).issubset(prior) and schema_current and (health is None or health["filing_status"]=="LATEST"):
+        s.put(k,active_rows("sec_facts",old,day))
+        if health is not None:s.save_financial_health(sid,health)
+        return dict(new=0,filing_changed=False)
     payload,url=sec_facts(cik)
     rows=extract_facts(payload,url,years_before(day,5).isoformat(),day.isoformat())["facts"]
     if not rows:raise ValueError("no usable SEC facts")
@@ -160,8 +165,10 @@ def financial(s,r,day):
         if kx in unique and clean(unique[kx])!=clean(x):raise ValueError("conflicting facts")
         unique[kx]=x
     changes=delta("sec_facts",list(unique.values()),old)
-    s.put(k,active_rows("sec_facts",old+changes,day))
+    merged=active_rows("sec_facts",old+changes,day)
+    s.put(k,merged)
     s.put(fkey,sorted(set(prior)|set(current)))
+    if hasattr(s,"save_financial_health"):s.save_financial_health(sid,audit(r,submission,merged,day))
     return dict(new=len(changes),filing_changed=True)
 def batch(s,kind,day,fn,stocks=None,*,deadline=None):
     stocks=eligible(s) if stocks is None else stocks
