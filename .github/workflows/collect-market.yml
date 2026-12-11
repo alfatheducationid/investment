@@ -3,7 +3,6 @@ name: COLLECT MARKET
 on:
   schedule:
     - cron: '7 * * * *'
-    # Extra daily post-close trigger (US winter close 21:00 UTC).
     - cron: '23 21 * * 1-5'
   workflow_dispatch:
     inputs:
@@ -66,7 +65,11 @@ jobs:
           rc=${PIPESTATUS[0]}
           set -e
           if (( rc != 0 )); then
-            if grep -Eq 'RuntimeError: .* (GET HTTP (408|429|500|502|503|504)|transport failure)$|RuntimeError: REST HTTP (408|429|500|502|503|504)
+            if grep -Eq 'RuntimeError: .*GET HTTP (408|429|500|502|503|504)|RuntimeError: Supabase transport failure|RuntimeError: REST HTTP (408|429|500|502|503|504)' "$RUNNER_TEMP/market-result.log"; then
+              echo "transient_failure=true" >> "$GITHUB_OUTPUT"
+            fi
+            exit "$rc"
+          fi
           python - "$RUNNER_TEMP/market-result.log" <<'PY'
           import json,os,sys
           with open(sys.argv[1]) as f:
@@ -86,31 +89,6 @@ jobs:
             sleep 60
             gh workflow run collect-market.yml --ref main -f continuation="$((CONTINUATION+1))"
           fi
-      - name: Continue pending repair without waiting for cron
-        if: steps.repair.outcome == 'success' && steps.repair.outputs.paused != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CONTINUATION: ${{ inputs.continuation || '0' }}
-          PENDING: ${{ steps.repair.outputs.pending }}
-          PROCESSED: ${{ steps.repair.outputs.processed }}
-        run: |
-          if [[ "$PENDING" =~ ^[0-9]+$ && "$PROCESSED" =~ ^[0-9]+$ && "$CONTINUATION" =~ ^[0-5]$ ]] && (( PENDING > 0 && PROCESSED > 0 && CONTINUATION < 5 )); then
-            gh workflow run collect-market.yml --ref main -f continuation="$((CONTINUATION+1))"
-          fi
- "$RUNNER_TEMP/market-result.log"; then
-              echo "transient_failure=true" >> "$GITHUB_OUTPUT"
-            fi
-            exit "$rc"
-          fi
-          python - "$RUNNER_TEMP/market-result.log" <<'PY'
-          import json,os,sys
-          with open(sys.argv[1]) as f:
-              r=json.loads([x for x in f if x.strip()][-1])
-          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
-              for k in ("pending","processed"):
-                  out.write(k+"="+str(r.get(k,0))+"\n")
-              out.write("paused="+str(bool(r.get("paused"))).lower()+"\n")
-          PY
       - name: Continue pending repair without waiting for cron
         if: steps.repair.outcome == 'success' && steps.repair.outputs.paused != 'true'
         env:
