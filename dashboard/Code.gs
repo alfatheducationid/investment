@@ -239,6 +239,23 @@ function writeFinancialHealth(ss,h) {
   d.getRange('E23:G37').setValues(rows);
   d.getRange('F24:F37').setNumberFormat('#,##0');
   d.getRange('E23:G23').setBackground('#17365d').setFontColor('#ffffff').setFontWeight('bold');
+  const c=h.collection_progress||{}, ready=c.engine==='financial-two-phase-v1';
+  const count=k=>ready&&typeof c[k]==='number'?c[k]:'NOT AVAILABLE';
+  const progress=[
+    ['FINANCIAL COLLECTION PROGRESS','VALUE','DEFINITION'],
+    ['Current phase',ready?safeText(c.phase||'UNKNOWN'):'NOT AVAILABLE','Cycle: '+safeText(c.cycle||'unknown')+' | Snapshot: '+formatWib(h.observed)],
+    ['Filing check completed',count('checked'),'Successful filing checks this cycle'],
+    ['Filing check pending',count('check_pending'),'Remaining filing-check queue'],
+    ['Filing check failed',count('check_failed'),'Failed checks; retryable failures may also be pending'],
+    ['Selective refresh completed',count('refreshed'),'Successful companyfacts refreshes this cycle'],
+    ['Selective refresh pending',count('refresh_pending'),'Needs source refresh; queue may grow during phase 1'],
+    ['Selective refresh failed',count('refresh_failed'),'Failed refreshes; retryable failures may also be pending'],
+    ['Total unique pending',Number(h.pending||0),'Unique securities pending either phase']
+  ];
+  d.getRange('E39:G47').setValues(progress);
+  d.getRange('F41:F47').setNumberFormat('#,##0');
+  d.getRange('E39:G39').setBackground('#17365d').setFontColor('#ffffff').setFontWeight('bold');
+  d.getRange('E40:G47').setWrap(true);
 }
 function refreshFinancialDetail(ss,p,endpoint,token,h,force) {
   if(!h)return;
