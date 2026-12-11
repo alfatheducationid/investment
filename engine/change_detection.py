@@ -26,7 +26,7 @@ def research_unchanged(job,pointer,fingerprint,day=None):
         if day.isoformat()<job["cycle"]:return False
     return True
 
-def next_time_recheck(day,market,facts,macro,config):
+def next_time_recheck(day,market,facts,macro,config,benchmark=None):
     # A date-only change can alter model admissibility even if source hashes
     # are identical. Recheck at month boundary and relevant age thresholds.
     candidates=[(day.replace(day=28)+timedelta(days=4)).replace(day=1)]
@@ -35,12 +35,26 @@ def next_time_recheck(day,market,facts,macro,config):
         try:d=date.fromisoformat(str(raw)[:10])+timedelta(days=offset)
         except (ValueError,TypeError):return
         if d>day:candidates.append(d)
-    for x in market:
-        add(x.get("price_date"),8)
-        add(x.get("price_date"),71)
-        add(x.get("price_date"),1) # primary FCFF excludes day-of bar
+    prices=sorted({x["price_date"] for x in market if x.get("price_date")})
+    earlier=[d for d in prices if d<day.isoformat()]
+    if earlier:add(earlier[-1],8)
+    for d in prices:
+        if d>=day.isoformat():add(d,1) # primary FCFF excludes day-of bar
+    # Beta uses the final observation of the latest shared completed month.
+    # Do not create daily expiry boundaries from every historic daily bar.
+    from .auto_valuation import number
+    def months(rows):
+        out={}
+        for x in sorted(rows,key=lambda r:r["price_date"]):
+            d=x["price_date"];p=x.get("adjusted_close")
+            if d[:7]<day.isoformat()[:7] and number(p) and p>0:out[d[:7]]=d
+        return out
+    a=months(market);b=months(benchmark) if benchmark is not None else a
+    shared=set(a)&set(b)
+    if shared:add(a[max(shared)],71)
     for x in facts:
-        add(x.get("filed"));add(x.get("end"));add(x.get("end"),551)
+        add(x.get("filed"));add(x.get("end"))
+        if x.get("form") in ("10-K","10-K/A","20-F","20-F/A","40-F","40-F/A"):add(x.get("end"),551)
     add(macro.get("as_of"));add(macro.get("as_of"),46)
     for k,age in (("share_bridge",365),("specialist_inputs",180)):
         x=config.get(k) or {}

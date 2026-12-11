@@ -39,3 +39,6 @@ class Changes(unittest.TestCase):
         self.assertNotEqual(manifest_identity({"market/a":{"payload_sha256":"1"}}),manifest_identity({"market/a":{"payload_sha256":"2"}}))
     def test_age_boundary(self):
         self.assertEqual(next_time_recheck(DAY,[{"price_date":"2026-12-04"}],[],{"as_of":"2026-12-01"},{}),"2026-12-12")
+    def test_old_daily_bars_do_not_force_daily_rebuild(self):
+        rows=[{"price_date":"2026-10-02","adjusted_close":10},{"price_date":"2026-10-31","adjusted_close":10},{"price_date":"2026-12-10","adjusted_close":10}]
+        self.assertEqual(next_time_recheck(DAY,rows,[],{"as_of":"2026-12-01"},{}),"2026-12-18")

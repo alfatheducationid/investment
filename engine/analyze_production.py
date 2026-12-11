@@ -33,7 +33,7 @@ def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=No
             a["verified_catalyst_assessment"]=verified
         market=s.get("market/"+sid,[]) or []
         facts=s.get("financial/"+sid,[]) or []
-        a["next_time_recheck"]=next_time_recheck(day,market,facts,macro,cfg)
+        a["next_time_recheck"]=next_time_recheck(day,[x for x in market if x["price_date"]<=session],facts,macro,cfg,benchmark)
         market=[x for x in latest_rows("yahoo_daily",market).values() if x["price_date"]<=session]
         price=max(market,key=lambda x:x["price_date"]) if market else {}
         a.update(price=price.get("close"),price_date=price.get("price_date"),expected_session=session,price_fresh=price.get("price_date")==session and valid(price))
