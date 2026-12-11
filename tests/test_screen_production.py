@@ -1,6 +1,6 @@
 import unittest,tempfile
 from datetime import date
-from engine.screen_production import apply_ranking,read_metrics
+from engine.screen_production import apply_ranking,read_metrics,METRICS_VERSION
 from engine.analytics import build_metrics
 from engine.pipeline import State
 from engine.smoke import seed,bars,facts
@@ -26,7 +26,7 @@ class ScreenProduction(unittest.TestCase):
         class Fake:
             def download(self,m):raise AssertionError("must reuse unchanged inputs")
         st={"id":"1","ticker":"X","sic":"3571"}
-        p={"metrics_version":"annual-usd-adjusted-atr-v1","source_hashes":{"financial":"abc","market":"def"},"fundamental_metrics":{"period_end":"2025-12-31"},"technical_metrics":{"price_date":"2026-12-08"},"data_errors":{}}
+        p={"metrics_version":METRICS_VERSION,"source_hashes":{"financial":"abc","market":"def"},"fundamental_metrics":{"period_end":"2025-12-31"},"technical_metrics":{"price_date":"2026-12-08"},"data_errors":{}}
         r=read_metrics(Fake(),st,{"financial/1":{"payload_sha256":"abc"},"market/1":{"payload_sha256":"def"}},p)
         self.assertEqual(r["fundamental_metrics"],p["fundamental_metrics"])
         self.assertEqual(r["technical_metrics"],p["technical_metrics"])

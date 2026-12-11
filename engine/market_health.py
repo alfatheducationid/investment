@@ -97,12 +97,31 @@ def priority(r):
     if r["freshness"] in ("STALE","INVALID","READ_ERROR"):return 1
     if r["history"]=="GAPS":return 2
     return 3
+def clean_session(old,job,cal,gen,n):
+    prev=old.get("calendar",{})
+    repair=old.get("repair",{})
+    return bool(n and old.get("version")==VERSION and old.get("generation")==gen
+        and old.get("eligible")==n and old.get("audited")==n
+        and prev.get("expected_session")==cal["expected_session"]
+        and prev.get("calendar_source")==cal.get("calendar_source")
+        and prev.get("window_start","9999")<=cal["window_start"]
+        and repair.get("status")=="DONE" and repair.get("pending")==0 and repair.get("unresolved")==0
+        and old.get("freshness",{}).get("FRESH")==n
+        and all(old.get(k)==0 for k in ("internal_missing_bars","trailing_missing_bars","invalid_bars"))
+        and job.get("last_market_session")==cal["expected_session"] and not job.get("pending"))
+
 def run_batch(s,stocks,day,*,limit=1000,budget=5*3600,workers=4):
     from . import pipeline
     deadline=time.monotonic()+budget;cal=calendar();session=cal["expected_session"]
     gen=s.get("jobs/universe-publish",{}).get("generation")
     old=s.get("jobs/market-health",{})
     job=s.get("jobs/collect-market",{})
+    # A verified same-session clean snapshot needs no archive reads or writes.
+    # Leading listing-date uncertainty is preserved, not asserted complete.
+    if clean_session(old,job,cal,gen,len(stocks)):
+        from .change_detection import skip_result
+        return skip_result("collect-market",job,"SESSION_CURRENT_NO_KNOWN_GAPS",
+            freshness=old["freshness"],history=old["history"],audit_id=old["audit_id"],initial_complete=job.get("initial_complete"),paused=False)
     # A new session resets retry eligibility, not historical initial attempts.
     retry=s.get("jobs/market-health-repair",{})
     if retry.get("session")!=session or retry.get("generation")!=gen:

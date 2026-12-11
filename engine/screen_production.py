@@ -10,9 +10,10 @@ from .scoring import TECH,rank,weighted
 from .object_storage import DB_LIMIT
 from .supabase_state import SupabaseState
 from .ingestion import canonical
+from .change_detection import code_identity,manifest_map,manifest_identity,research_unchanged,skip_result
 
 MODEL="screen-provisional-v1"
-METRICS_VERSION="annual-usd-adjusted-atr-v1"
+METRICS_VERSION="annual-usd-adjusted-atr-v2"
 
 def read_metrics(s,stock,manifests,prior=None,sessions=None):
     sid=stock["id"]; prior=prior or {}
@@ -136,10 +137,15 @@ def run(s,day):
         return dict(status="ALREADY_PUBLISHED",cycle=cycle,count=len(prior))
     stocks=pipeline.eligible(s)
     if not stocks:raise RuntimeError("empty eligible universe")
-    prior={r["stock_id"]:r for r in s.get("screening/latest",[])}
-    manifests={m["state_key"]:m for m in s.rows("raw_storage_manifest",{"select":"state_key,stock_id,object_path,payload_sha256,compressed_bytes,record_count"},order="state_key.asc") if m["stock_id"] in stocks}
+    manifests=manifest_map(s,stocks)
     from .market_health import calendar
     cal=calendar()
+    identity=manifest_identity(manifests)
+    fingerprint=pipeline.digest([generation,sorted(stocks),identity,cal["expected_session"],MODEL,METRICS_VERSION,VERSION,
+        code_identity("screen_production.py","analytics.py","scoring.py","technical_rules_research.py","market_health.py","incremental.py")])
+    if oldjob.get("assessment_complete") and oldjob.get("attempted")==len(stocks) and research_unchanged(oldjob,previous,fingerprint):
+        return skip_result("screen",oldjob,ranked=oldjob.get("ranked"),market_session=cal["expected_session"])
+    prior={r["stock_id"]:r for r in s.get("screening/latest",[])}
     rows=[]
     # Limited concurrent archive reads, no source refetch, no API write from workers.
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -148,7 +154,11 @@ def run(s,day):
             if n%1000==0:print(json.dumps(dict(stage="progress",attempted=n,eligible=len(stocks))),flush=True)
     if len(rows)!=len(stocks) or {r["stock_id"] for r in rows}!=set(stocks):raise RuntimeError("screen coverage mismatch")
     result=apply_ranking(rows,day,prior,expected_session=cal["expected_session"])
+    # Do not bless a mixed-source run as a reusable input snapshot.
+    read_errors=sum(bool(r["data_errors"]) for r in rows)
+    source_changed=any(r["source_hashes"].get(k)!=(manifests.get(k+"/"+r["stock_id"]) or {}).get("payload_sha256") for r in rows for k in ("market","financial"))
     result.update(cycle=cycle,universe_generation=generation,assessment_complete=True,
+      input_fingerprint=None if source_changed or read_errors else fingerprint,input_read_errors=read_errors,
       # Existing approved model gate stays false; provisional consumers use
       # provisional_ready explicitly instead of treating candidate as approved.
       initial_complete=False,provisional_ready=result["ranked"]>0,
@@ -166,5 +176,6 @@ def run(s,day):
     return result
 
 def main():
-    run(SupabaseState("screen"),pipeline.today())
+    result=run(SupabaseState("screen"),pipeline.today())
+    if result.get("status") in ("UP_TO_DATE","ALREADY_PUBLISHED"):print(json.dumps(result,sort_keys=True),flush=True)
 if __name__=="__main__":main()
