@@ -91,10 +91,11 @@ class SupabaseState:
         if old and old["object_path"]!=path:
             code,_=self.api.call("/storage/v1/object/"+quote(BUCKET+"/"+old["object_path"],safe="/"),"DELETE")
             if code not in (200,204,404):raise RuntimeError("old object cleanup failed; new snapshot remains verified")
-    def save_financial_health(self,sid,health):
+    def save_financial_health(self,sid,health,metrics=None):
         row=self.one("financials",{"stock_id":"eq."+sid})
         if not row:raise RuntimeError("financial snapshot missing")
         data=dict(row["data"],health=health)
+        if metrics is not None:data["annual_metrics"]=metrics
         self.upsert("financials","stock_id",[dict(stock_id=sid,period_end=row["period_end"],filing_ids=row["filing_ids"],data=data)])
     def financial_schema_version(self,sid):
         row=self.one('financials',{'stock_id':'eq.'+sid,'select':'data'})

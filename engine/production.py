@@ -18,20 +18,10 @@ def run(s,stage,day):
     if stage=="collect-market":
         from .market_health import run as market_health_run
         return market_health_run(s,stocks,day)
+    if stage=="collect-financial" and hasattr(s,"save_financial_health"):
+        from .financial_production import run as financial_run
+        return financial_run(s,stocks,day)
     job=s.get("jobs/"+stage,{})
-    if stage=="collect-financial" and hasattr(s,"financial_schema_version"):
-        from .financial import FACT_SCHEMA_VERSION
-        schema=s.get("jobs/financial-schema-refresh",{})
-        if not job.get("pending") and job.get("initial_complete") and schema.get("version")!=FACT_SCHEMA_VERSION:
-            job=dict(job,mode="maintenance",pending=sorted(stocks),results={},cycle=day.isoformat())
-            s.put("jobs/"+stage,job)
-            s.put("jobs/financial-schema-refresh",dict(version=FACT_SCHEMA_VERSION,status="QUEUED",target=len(stocks)))
-    if stage=="collect-financial" and hasattr(s,"save_financial_health") and not job.get("pending") and job.get("cycle")==day.isoformat():
-        from .financial_health import retryable
-        retry=[sid for sid,x in job.get("results",{}).items() if sid in stocks and x.get("status")=="FAILED" and retryable(x.get("reason"))]
-        if retry:
-            job=dict(job,pending=sorted(retry),mode="maintenance")
-            s.put("jobs/"+stage,job)
     session=market_session(day) if stage=="collect-market" else None
     last_session=job.get("last_market_session")
     # Legacy coordinator used the release checkpoint for last completed session.

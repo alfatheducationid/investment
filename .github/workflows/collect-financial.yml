@@ -1,5 +1,5 @@
 name: COLLECT FINANCIAL
-# Independent production collector; direct 1,000 ticker initial batch.
+# Two-phase financial collector: check filings first, selectively refresh.
 on:
   schedule:
     - cron: '27 * * * *'

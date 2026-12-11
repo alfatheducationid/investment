@@ -142,7 +142,7 @@ def market(s,r,day,*,force_full=False,expected_session=None):
     changes=delta("yahoo_daily",rows,old)
     s.put(k,active_rows("yahoo_daily",old+changes,day))
     return dict(new=len(changes),last=rows[-1]["price_date"],expected_session=expected_session)
-def financial(s,r,day):
+def financial(s,r,day,*,force_refresh=False,refresh_key=None):
     sid=r["id"];k="financial/"+sid;cik=r.get("cik")
     if not cik:raise ValueError("CIK missing")
     old=s.get(k,[]);fkey="filings/"+sid;prior=s.get(fkey,[])
@@ -151,7 +151,7 @@ def financial(s,r,day):
     from .financial_health import audit
     schema_current=not hasattr(s,'financial_schema_version') or s.financial_schema_version(sid)==FACT_SCHEMA_VERSION
     health=audit(r,submission,old,day) if old and hasattr(s,"save_financial_health") else None
-    if old and current and set(current).issubset(prior) and schema_current and (health is None or health["filing_status"]=="LATEST"):
+    if not force_refresh and old and current and set(current).issubset(prior) and schema_current and (health is None or health["filing_status"]=="LATEST"):
         s.put(k,active_rows("sec_facts",old,day))
         if health is not None:s.save_financial_health(sid,health)
         return dict(new=0,filing_changed=False)
@@ -168,7 +168,10 @@ def financial(s,r,day):
     merged=active_rows("sec_facts",old+changes,day)
     s.put(k,merged)
     s.put(fkey,sorted(set(prior)|set(current)))
-    if hasattr(s,"save_financial_health"):s.save_financial_health(sid,audit(r,submission,merged,day))
+    if hasattr(s,"save_financial_health"):
+        health=audit(r,submission,merged,day)
+        if refresh_key:health.update(refresh_key=refresh_key,refresh_date=day.isoformat())
+        s.save_financial_health(sid,health)
     return dict(new=len(changes),filing_changed=True)
 def batch(s,kind,day,fn,stocks=None,*,deadline=None):
     stocks=eligible(s) if stocks is None else stocks
