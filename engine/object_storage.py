@@ -1,9 +1,9 @@
 """Private content-addressed raw storage pilot. No mutation of legacy rows."""
-import argparse,base64,gzip,hashlib,json,os,re
+import argparse,base64,gzip,hashlib,json,os,re,time
 from collections import defaultdict
 from urllib.parse import urlencode,quote
 from urllib.request import Request,urlopen
-from urllib.error import HTTPError
+from urllib.error import HTTPError,URLError
 from .ingestion import Store,collect,canonical,URL
 
 BUCKET="investment-raw-private"
@@ -12,11 +12,24 @@ STORAGE_LIMIT=800_000_000
 class Storage(Store):
     def call(self,path,method="GET",data=None,headers=None):
         h=dict(self.headers);h.update(headers or {})
-        try:
-            with urlopen(Request(URL+path,data=data,headers=h,method=method),timeout=60) as r:
-                return r.status,r.read()
-        except HTTPError as e:
-            return e.code,e.read()
+        # Read requests are safe to repeat; capacity RPC is read-only despite POST.
+        # Never blindly replay a storage mutation or unknown POST.
+        safe=method=="GET" or (method=="POST" and path=="/rest/v1/rpc/ingestion_capacity_read")
+        attempts=4 if safe else 1
+        for i in range(attempts):
+            try:
+                with urlopen(Request(URL+path,data=data,headers=h,method=method),timeout=60) as r:
+                    return r.status,r.read()
+            except HTTPError as e:
+                code=e.code
+                raw=e.read()
+                if code not in (408,429,500,502,503,504) or i+1==attempts:return code,raw
+                after=e.headers.get("Retry-After","") if e.headers else ""
+                delay=min(120,max(2**(i+1),int(after))) if after.isdigit() else 2**(i+1)
+            except (URLError,TimeoutError,ConnectionError):
+                if i+1==attempts:raise RuntimeError("Supabase transport failure") from None
+                delay=2**(i+1)
+            time.sleep(delay)
     def rest(self,path,method="GET",body=None):
         code,raw=self.call("/rest/v1/"+path,method,canonical(body) if body is not None else None,{"Content-Type":"application/json","Prefer":"resolution=ignore-duplicates,return=representation"})
         if not 200<=code<300:raise RuntimeError("REST HTTP "+str(code))
