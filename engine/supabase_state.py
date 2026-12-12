@@ -1,6 +1,6 @@
 """Persistent State adapter for the twelve-table schema. No trade write paths.
 Content-addressed rolling snapshots, verified before publishing the manifest."""
-import argparse,gzip,hashlib,json
+import argparse,gzip,hashlib,json,uuid
 from datetime import timedelta
 from urllib.parse import quote,urlencode
 from .object_storage import Storage,BUCKET
@@ -183,6 +183,48 @@ class SupabaseState:
             if not hasattr(self,"_published"):self._published={}
             self._published[table]=(cycle,len(rows));return
         raise ValueError("state key outside write scope")
+    def publish_analysis(self,rows,result,generation,previous):
+        """Stage under isolated job keys; server commits rows/pointer/checkpoint together."""
+        if self.stage!="analyze":raise ValueError("valuation revision outside ANALYZE scope")
+        if not rows or len({r["stock_id"] for r in rows})!=len(rows):raise ValueError("empty or duplicate valuation revision")
+        run=uuid.uuid4().hex
+        prefix="valuation-stage/"+run+"/"
+        # Staging temporarily duplicates output. Guard total DB headroom,
+        # including old MVCC tuples, before writing any batch.
+        from .object_storage import DB_LIMIT
+        if self.api.capacity()["db_bytes"]+3*len(canonical(rows))+8_000_000>=DB_LIMIT:raise RuntimeError("atomic valuation revision exceeds conservative DB capacity")
+        # Remove only abandoned staging keys older than one day; never touch
+        # published research or current run. ANALYZE workflow serializes writers.
+        from datetime import datetime,timezone
+        cutoff=(datetime.now(timezone.utc)-timedelta(days=1)).isoformat()
+        self.rest("jobs",{"job_name":"like.valuation-stage/*","updated_at":"lt."+cutoff},"DELETE")
+        chunks=[];batch=[];size=0
+        for row in rows:
+            n=len(canonical(row))
+            if batch and (len(batch)>=100 or size+n>500_000):
+                chunks.append(batch);batch=[];size=0
+            batch.append(row);size+=n
+        if batch:chunks.append(batch)
+        try:
+            for i,chunk in enumerate(chunks):
+                self.upsert("jobs","job_name",[dict(job_name=prefix+str(i),checkpoint={"rows":chunk})])
+            args=dict(p_run=run,p_chunks=len(chunks),p_generation=generation,p_expected_pointer=previous,p_result=result)
+            try:
+                code,raw=self.api.call("/rest/v1/rpc/investment_publish_valuation_revision","POST",canonical(args),{"Content-Type":"application/json"})
+                if not 200<=code<300:raise RuntimeError("valuation revision RPC HTTP "+str(code))
+                revision=json.loads(raw)
+            except (ValueError,RuntimeError,OSError):
+                # A timed-out response may have committed. Never blindly replay.
+                revision=self.job("valuations-latest",{})
+                if revision.get("revision")!=run:raise
+            if revision.get("revision")!=run or revision.get("count")!=len(rows) or revision.get("cycle")!=result["cycle"] or revision.get("model_version")!=result["model_version"]:
+                raise RuntimeError("valuation revision pointer mismatch")
+            if self.job("valuations-latest",{})!=revision or self.job("analyze",{}).get("revision")!=run:raise RuntimeError("valuation revision readback mismatch")
+            return revision
+        except Exception:
+            # Never remove published data. A failed or interrupted batch is
+            # invisible to readers; stale staging is reclaimed on a later run.
+            raise
     def expire_news(self,day):
         self.rest("news",{"published_at":"lt."+(day-timedelta(days=89)).isoformat()+"T00:00:00Z"},"DELETE")
 def main():

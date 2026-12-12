@@ -48,7 +48,17 @@ class Independent(unittest.TestCase):
             def get(self,k,default=None):return self.d.get(k,default)
             def put(self,k,v):self.d[k]=v
             def rows(self,*a,**kw):return []
+            def publish_analysis(self,rows,result,generation,previous):
+                revision=dict(cycle=result["cycle"],count=len(rows),revision="new",published_at="fixture",model_version=result["model_version"])
+                self.d["jobs/valuations-latest"]=revision
+                self.d["jobs/analyze"]=dict(result,revision="new",published_at="fixture")
+                self.d["valuation_rows"]=rows
+                return revision
         s=S()
+        # Existing same-date legacy result must not short-circuit the new engine.
+        cycle=sessions[-1]
+        s.d["jobs/valuations-latest"]={"cycle":cycle,"count":2}
+        s.d["jobs/analyze"]={"cycle":cycle,"model_version":"legacy"}
         def fake(s,sid,*args):
             return dict(stock_id=sid,status="UNRESOLVED",intrinsic_value=None,technical_status="PROVISIONAL_LEVELS")
         with patch("engine.analyze_production.load_macro",return_value={}),patch("engine.analyze_production.calendar",return_value={"sessions":sessions,"expected_session":sessions[-1]}),patch("engine.analyze_production.yahoo_chart",side_effect=RuntimeError("unavailable")),patch("engine.analyze_production.assess_independent",side_effect=fake):
@@ -57,3 +67,6 @@ class Independent(unittest.TestCase):
         self.assertEqual(r["technical_attempted"],2)
         self.assertEqual(r["ranked_input"],0)
         self.assertEqual(r["technical_valued"],2)
+        self.assertEqual(r["revision"],"new")
+        self.assertEqual(s.d["jobs/valuations-latest"]["cycle"],cycle)
+        self.assertTrue(all(x["model_version"]=="deep-material-drivers-v1" for x in s.d["valuation_rows"]))

@@ -98,9 +98,9 @@ def run(s,day):
     pointer=s.get("jobs/screening-latest",{}) or {}
     previous=s.get("jobs/valuations-latest",{}) or {}
     oldjob=s.get("jobs/analyze",{}) or {}
-    # Preserve existing immutable daily publication policy.
-    if previous.get("cycle")==cycle:
-        return dict(status="ALREADY_PUBLISHED",cycle=cycle,count=previous.get("count"))
+    # Same date is not an unchanged-input signal. A newer engine or material
+    # input fingerprint must be allowed to replace the daily snapshot atomically.
+    if previous.get("cycle","")>cycle:raise RuntimeError("newer valuation cycle already published")
     rows=s.get("screening/latest",[]) if pointer.get("cycle") else []
     if pointer.get("cycle") and len(rows)!=pointer["count"]:raise RuntimeError("SCREEN readback mismatch")
     by_id={r["stock_id"]:r for r in rows}
@@ -137,8 +137,8 @@ def run(s,day):
     rank_inputs=[(sid,{k:by_id.get(sid,{}).get(k) for k in ("profile","core_rank","tactical_rank")}) for sid in sorted(ids)]
     fingerprint=pipeline.digest([generation,session,day.isoformat()[:7],identity,rank_inputs,sorted(holdings),sorted(watch),
         [(sid,stocks.get(sid,{}),counts.get(stocks.get(sid,{}).get("cik"),0)) for sid in sorted(ids)],news,configs,filing_refs,macro,bench,RESEARCH_VERSION,ASSUMPTION_VERSION,DEEP_VERSION,TECH_VERSION,SCOPE_VERSION,
-        code_identity("analyze_production.py","technical_valuation.py","auto_valuation.py","valuation_extended.py","valuation.py","analytics.py","catalysts.py","change_detection.py","deep_valuation.py","valuation_quality.py","macro_inputs.py","issuer_research.py","assumption_generation.py")])
-    if macro and benchmark and not oldjob.get("research_fetch_errors") and oldjob.get("scope_version")==SCOPE_VERSION and oldjob.get("attempted")==len(ids) and research_unchanged(oldjob,previous,fingerprint,day):
+        code_identity("supabase_state.py","analyze_production.py","technical_valuation.py","auto_valuation.py","valuation_extended.py","valuation.py","analytics.py","catalysts.py","change_detection.py","deep_valuation.py","valuation_quality.py","macro_inputs.py","issuer_research.py","assumption_generation.py")])
+    if macro and benchmark and not oldjob.get("research_fetch_errors") and oldjob.get("model_version")==DEEP_VERSION and previous.get("revision") and previous.get("revision")==oldjob.get("revision") and oldjob.get("scope_version")==SCOPE_VERSION and oldjob.get("attempted")==len(ids) and research_unchanged(oldjob,previous,fingerprint,day):
         return skip_result("analyze",oldjob,valued=oldjob.get("valued"),technical_valued=oldjob.get("technical_valued"),expected_session=session)
     # Prioritize holdings/watchlist and ranked names, but never cut the cohort.
     ordered=sorted(ids,key=lambda sid:(0 if sid in holdings else 1 if sid in watch else 2 if sid in ranked else 3,sid))
@@ -159,6 +159,7 @@ def run(s,day):
             else:research=collect_research(refs,prior_research.get(sid),day)
             cfg=dict(cfg,_auto_research=research)
         r=assess_independent(s,sid,st,by_id.get(sid,{}),benchmark,day,cal,macro,counts.get(st.get("cik"),0),cfg,news[sid],manifests)
+        r["model_version"]=DEEP_VERSION
         if refs:r["research_sources"]=refs
         if cfg.get("_auto_research"):r["auto_research"]=cfg["_auto_research"]
         return r
@@ -175,7 +176,6 @@ def run(s,day):
     source_changed=manifest_identity(manifest_map(s,ids))!=identity
     read_errors=sum(bool(r.get("input_read_error")) for r in output)
     next_review=min((r.get("next_time_recheck",cycle) for r in output),default=cycle)
-    s.put("valuations/"+cycle,output);s.put("valuations/latest",output)
     result=dict(status="PUBLISHED_PROVISIONAL",cycle=cycle,screen_cycle=pointer.get("cycle"),screen_changed_during_run=rank_changed,
         expected_session=session,attempted=len(output),eligible=len(eligible),ranked_input=len(ranked&ids),holdings=len(holdings),watchlist=len(watch),
         scope_version=SCOPE_VERSION,fundamental_attempted=len(output),technical_attempted=len(output),
@@ -185,11 +185,12 @@ def run(s,day):
         unresolved_reasons=dict(Counter(r.get("reason","unknown") for r in output if r["status"]=="UNRESOLVED")),
         expected_return_available=sum(r.get("expected_return") is not None for r in output),decision_ready=False,model_version=DEEP_VERSION,technical_model_version=TECH_VERSION)
     result.update(research_fetch_errors=sum(bool((r.get("auto_research") or {}).get("errors")) for r in output),auto_assumption_version=ASSUMPTION_VERSION,filing_evidence_extracted=sum((r.get("auto_research") or {}).get("status")=="EXTRACTED_EVIDENCE" for r in output),deep_model_version=DEEP_VERSION,research_statuses=dict(Counter(r.get("research_status","UNRESOLVED") for r in output)),macro_verified=bool(macro),macro_as_of=macro.get("as_of"),input_fingerprint=None if source_changed or rank_changed or read_errors or not benchmark or not macro else fingerprint,input_read_errors=read_errors,next_time_recheck=next_review)
-    s.put("jobs/analyze",result)
+    revision=s.publish_analysis(output,result,generation,previous)
+    result.update(revision=revision["revision"],published_at=revision["published_at"])
     print(json.dumps(result,sort_keys=True),flush=True)
     return result
 
 def main():
     result=run(SupabaseState("analyze"),pipeline.today())
-    if result.get("status") in ("UP_TO_DATE","ALREADY_PUBLISHED"):print(json.dumps(result,sort_keys=True),flush=True)
+    if result.get("status")=="UP_TO_DATE":print(json.dumps(result,sort_keys=True),flush=True)
 if __name__=="__main__":main()
