@@ -182,9 +182,11 @@ def run_batch(s,stocks,day,*,limit=1000,budget=5*3600,workers=4):
     # retries unresolved names on the next completed session; no republish loop.
     if completed_attempts(old,job,retry,cal,gen,len(stocks)):
         from .change_detection import skip_result
-        return skip_result("collect-market",job,"SESSION_ATTEMPTS_COMPLETE",
+        result=skip_result("collect-market",job,"SESSION_ATTEMPTS_COMPLETE",
             freshness=old["freshness"],history=old["history"],audit_id=old["audit_id"],initial_complete=job.get("initial_complete"),paused=False,
             unresolved=old["repair"].get("unresolved",0))
+        if result["unresolved"]:result["status"]="SESSION_ATTEMPTS_COMPLETE"
+        return result
     if retry.get("session")!=session or retry.get("generation")!=gen:
         retry=dict(session=session,generation=gen,attempted=[],outcomes={})
     seen=set(retry["attempted"]);attempted_initial=set(job.get("attempted_initial",[]))&set(stocks)

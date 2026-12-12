@@ -4,7 +4,7 @@ from unittest.mock import patch
 from engine.ingestion import canonical
 from engine.supabase_state import SupabaseState
 from engine.market_health import inspect,roll_audit,completed_attempts,VERSION
-from engine.financial_production import reusable_health,check_one
+from engine.financial_production import reusable_health,check_one,proof_code
 from engine.financial import FACT_SCHEMA_VERSION
 from engine.analytics import profile,PROFILES
 from engine import pipeline
@@ -54,11 +54,13 @@ class Egress(unittest.TestCase):
         from engine.financial_health import audit
         facts=[fact("Revenues",2025)]
         health=audit(stock,SUB,facts,DAY)
-        health["archive_proof"]=dict(version=1,hash="sha",audited_day=DAY.isoformat(),max_filed="2026-02-01",annual_matched=True,stock_context=pipeline.digest([profile(stock),{}]))
+        health["archive_proof"]=dict(version=1,code=proof_code(),hash="sha",audited_day=DAY.isoformat(),max_filed="2026-02-01",annual_matched=True,stock_context=pipeline.digest([profile(stock),{}]))
         row=dict(data=dict(fact_schema_version=FACT_SCHEMA_VERSION,health=health,annual_metrics={}),filing_ids=["a"])
         self.assertIsNotNone(reusable_health(row,{"payload_sha256":"sha"},stock,SUB,["a"],DAY))
         self.assertIsNone(reusable_health(row,{"payload_sha256":"changed"},stock,SUB,["a"],DAY))
         self.assertIsNone(reusable_health(row,{"payload_sha256":"sha"},stock,SUB,["a","new"],DAY))
+        with patch("engine.financial_production.proof_code",return_value="changed"):
+            self.assertIsNone(reusable_health(row,{"payload_sha256":"sha"},stock,SUB,["a"],DAY))
         class S:
             def one(self,*a):return row
             def manifest(self,*a):return {"payload_sha256":"sha"}
