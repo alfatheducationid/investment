@@ -72,10 +72,10 @@ class SupabaseState:
         self.save_job("universe-publish",{"status":"complete","generation":generation,"count":len(rows)})
     def manifest(self,key):
         return self.one("raw_storage_manifest",{"state_key":"eq."+key})
-    def download(self,m):
+    def download(self,m,*,force_remote=False):
         identity=(m["object_path"],m["payload_sha256"],m["compressed_bytes"],m["record_count"])
         with self._archive_cache_lock:
-            blob=self._archive_cache.get(identity)
+            blob=None if force_remote else self._archive_cache.get(identity)
             if blob is not None:
                 self._archive_cache.move_to_end(identity)
                 self.archive_cache_hits+=1
@@ -112,7 +112,7 @@ class SupabaseState:
         code,_=self.api.call("/storage/v1/object/"+target,"POST",blob,{"Content-Type":"application/gzip","x-upsert":"false"})
         if code not in (200,201,400,409):raise RuntimeError("storage upload failed")
         m=dict(state_key=key,stock_id=sid,object_path=path,payload_sha256=sha,compressed_bytes=len(blob),record_count=len(rows))
-        if self.download(m)!=rows:raise RuntimeError("object roundtrip mismatch")
+        if self.download(m,force_remote=True)!=rows:raise RuntimeError("object roundtrip mismatch")
         self.upsert("raw_storage_manifest","state_key",[m])
         actual=self.manifest(key)
         if not actual or any(actual[k]!=v for k,v in m.items()):raise RuntimeError("manifest readback mismatch")

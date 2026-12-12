@@ -6,3 +6,5 @@ Goal: eliminate duplicate transfer without altering the 5-year rolling source, 9
 - Checkpoint write verifies returned persisted representation instead of downloading the same checkpoint again.
 - Phase 2 (not implemented): publish hash-keyed compact technical/financial evidence from collection, use it in SCREEN and ANALYZE, and split daily archive append from bulk historical repair. Keep separate uncached/cached monthly counters and stop nonessential jobs at budget thresholds. No free-tier guarantee before measured billing-cycle data.
 Validation: offline CI on candidate PR only, no live data pulls. Production budget must be verified separately.
+
+When a session's existing retry policy has exhausted all attempts, skip repeated hourly audit republishing. Unresolved remains unresolved, not up-to-date; the next completed session reopens the queue. Every new upload forces a physical readback regardless of process cache.

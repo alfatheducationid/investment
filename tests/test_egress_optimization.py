@@ -3,7 +3,7 @@ from datetime import date
 from unittest.mock import patch
 from engine.ingestion import canonical
 from engine.supabase_state import SupabaseState
-from engine.market_health import inspect,roll_audit
+from engine.market_health import inspect,roll_audit,completed_attempts,VERSION
 from engine.financial_production import reusable_health,check_one
 from engine.financial import FACT_SCHEMA_VERSION
 from engine.analytics import profile,PROFILES
@@ -30,6 +30,8 @@ class Egress(unittest.TestCase):
         self.assertEqual(api.calls,1);self.assertEqual(s.archive_egress_bytes,len(blob));self.assertEqual(s.archive_cache_hits,9)
         with self.assertRaisesRegex(RuntimeError,"hash mismatch"):s.download(dict(m,payload_sha256="bad"))
         self.assertEqual(api.calls,2)
+        self.assertEqual(s.download(m,force_remote=True),rows)
+        self.assertEqual(api.calls,3)
     def test_checkpoint_one_response_validated(self):
         s=SupabaseState("test",FakeAPI(b""))
         with patch.object(s,"rest",return_value=[dict(job_name="x",checkpoint={"a":1})]) as rest,patch.object(s,"job") as read:
@@ -64,3 +66,11 @@ class Egress(unittest.TestCase):
             def save_financial_health(self,*a):pass
         with patch("engine.pipeline.submissions",return_value=SUB):
             self.assertEqual(check_one(S(),stock,DAY)["refresh_reasons"],[])
+    def test_completed_session_does_not_republish(self):
+        cal=dict(expected_session="2026-12-11",calendar_source="XNYS",sessions=["2026-12-10","2026-12-11"])
+        old=dict(version=VERSION,generation="g",eligible=2,audited=2,calendar=cal,audit_sessions=cal["sessions"],repair=dict(status="UNRESOLVED",pending=0,attempted=2,unresolved=1))
+        job=dict(market_health_session="2026-12-11",last_attempted_market_session="2026-12-11",pending=[])
+        retry=dict(session="2026-12-11",generation="g",attempted=["a","b"])
+        self.assertTrue(completed_attempts(old,job,retry,cal,"g",2))
+        self.assertFalse(completed_attempts(old,dict(job,pending=["a"]),retry,cal,"g",2))
+        self.assertFalse(completed_attempts(old,job,retry,dict(cal,expected_session="2026-12-14"),"g",2))

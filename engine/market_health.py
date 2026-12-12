@@ -154,6 +154,16 @@ def clean_session(old,job,cal,gen,n):
         and all(old.get(k)==0 for k in ("internal_missing_bars","trailing_missing_bars","invalid_bars"))
         and job.get("last_market_session")==cal["expected_session"] and not job.get("pending"))
 
+def completed_attempts(old,job,retry,cal,gen,n):
+    rep=old.get("repair",{})
+    prev=old.get("calendar",{})
+    return bool(n and old.get("version")==VERSION and old.get("generation")==gen and old.get("eligible")==n and old.get("audited")==n
+        and old.get("audit_sessions")==cal.get("sessions") and old.get("audit_sessions")
+        and prev.get("expected_session")==cal.get("expected_session") and prev.get("calendar_source")==cal.get("calendar_source")
+        and retry.get("session")==cal.get("expected_session") and retry.get("generation")==gen
+        and rep.get("status") in ("DONE","UNRESOLVED") and rep.get("pending")==0 and rep.get("attempted")==len(retry.get("attempted",[]))
+        and job.get("market_health_session")==cal.get("expected_session") and not job.get("pending")
+        and job.get("last_attempted_market_session")==cal.get("expected_session"))
 def run_batch(s,stocks,day,*,limit=1000,budget=5*3600,workers=4):
     from . import pipeline
     deadline=time.monotonic()+budget;cal=calendar();session=cal["expected_session"]
@@ -168,6 +178,13 @@ def run_batch(s,stocks,day,*,limit=1000,budget=5*3600,workers=4):
             freshness=old["freshness"],history=old["history"],audit_id=old["audit_id"],initial_complete=job.get("initial_complete"),paused=False)
     # A new session resets retry eligibility, not historical initial attempts.
     retry=s.get("jobs/market-health-repair",{})
+    # All eligible repairs for this session already attempted. Existing policy
+    # retries unresolved names on the next completed session; no republish loop.
+    if completed_attempts(old,job,retry,cal,gen,len(stocks)):
+        from .change_detection import skip_result
+        return skip_result("collect-market",job,"SESSION_ATTEMPTS_COMPLETE",
+            freshness=old["freshness"],history=old["history"],audit_id=old["audit_id"],initial_complete=job.get("initial_complete"),paused=False,
+            unresolved=old["repair"].get("unresolved",0))
     if retry.get("session")!=session or retry.get("generation")!=gen:
         retry=dict(session=session,generation=gen,attempted=[],outcomes={})
     seen=set(retry["attempted"]);attempted_initial=set(job.get("attempted_initial",[]))&set(stocks)
