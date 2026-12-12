@@ -28,16 +28,32 @@ class Independent(unittest.TestCase):
                 def download(self,m):return rows[:-1]
             r=assess_independent(S(),"a",{"id":"a"},{},[],date.fromisoformat(sessions[-1]),{"sessions":sessions,"expected_session":sessions[-1]},MACRO,1,{},[],{"market/a":{"payload_sha256":"m"}})
         self.assertEqual(r["fundamental_status"],"PROVISIONAL")
-        self.assertEqual(r["technical_status"],"STALE_PRICE")
+        self.assertEqual(r["technical_status"],"PROVISIONAL_LEVELS")
+        self.assertEqual(r["technical_valuation"]["price_freshness"],"TOLERATED_LAG")
+        self.assertFalse(r["technical_valuation"]["current_entry_usable"])
         f.assert_called_once()
     def test_missing_gap_and_no_fabricated_targets(self):
         rows,sessions=fixture()
-        self.assertEqual(assess_levels(rows[:-1],sessions)["status"],"STALE_PRICE")
+        self.assertEqual(assess_levels(rows[:-3],sessions)["status"],"STALE_PRICE")
         self.assertEqual(assess_levels(rows[:30]+rows[31:],sessions)["status"],"INSUFFICIENT_HISTORY")
         monotonic=[dict(x,open=100+i,close=100+i,adjusted_close=100+i,high=101+i,low=99+i) for i,x in enumerate(rows)]
         r=assess_levels(monotonic,sessions)
         self.assertEqual(r["status"],"LEVELS_INCOMPLETE")
         self.assertIsNone(r["profit_target"])
+    def test_tolerated_lag_uses_only_observed_sessions(self):
+        rows,sessions=fixture()
+        for lag in (1,2):
+            dated=assess_levels(rows[:-lag],sessions)
+            reference=assess_levels(rows[:-lag],sessions[:-lag])
+            self.assertEqual(dated["price_lag_sessions"],lag)
+            self.assertEqual(dated["level_as_of"],sessions[-1-lag])
+            self.assertEqual(dated["price_freshness"],"TOLERATED_LAG")
+            self.assertFalse(dated["decision_ready"])
+            self.assertFalse(dated["current_entry_usable"])
+            for k in ("status","support","resistance","risk_reward","contiguous_sessions"):
+                self.assertEqual(dated.get(k),reference.get(k))
+        self.assertEqual(assess_levels(rows,sessions)["price_freshness"],"FRESH")
+        self.assertEqual(assess_levels(rows[:-3],sessions)["price_freshness"],"STALE")
     def test_no_rank_required(self):
         rows,sessions=fixture()
         class API:
