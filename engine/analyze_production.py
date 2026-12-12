@@ -1,4 +1,4 @@
-"""Persist provisional ANALYZE for every ranked stock plus holdings/watchlist.
+"""Persist independent fundamental and technical assessments for eligible stocks plus holdings/watchlist.
 No orders, no top-N cut, no fabricated scenario probabilities."""
 import json
 from collections import Counter
@@ -18,8 +18,10 @@ from .object_storage import DB_LIMIT
 from .ingestion import canonical
 from .catalysts import triage
 from .change_detection import code_identity,manifest_map,manifest_identity,news_and_configs,research_unchanged,skip_result,next_time_recheck
+from .technical_valuation import assess_levels,VERSION as TECH_VERSION
+SCOPE_VERSION="independent-valuation-v1"
 
-def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=None,articles=None):
+def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=None,articles=None,market_rows=None,fact_rows=None):
     a=dict(stock_id=sid,ticker=stock.get("ticker"),profile=screen.get("profile") or profile(stock),core_rank=screen.get("core_rank"),tactical_rank=screen.get("tactical_rank"),status="UNRESOLVED",intrinsic_value=None,decision_ready=False,model_version=VERSION,scenario_probabilities=None,expected_return=None,margin_of_safety=None)
     try:
         cfg=config or {}
@@ -31,8 +33,8 @@ def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=No
         verified=cfg.get("catalyst_assessment") or {}
         if verified.get("verified") and verified.get("sources") and verified.get("as_of") and verified.get("thesis_impact"):
             a["verified_catalyst_assessment"]=verified
-        market=s.get("market/"+sid,[]) or []
-        facts=s.get("financial/"+sid,[]) or []
+        market=(s.get("market/"+sid,[]) or []) if market_rows is None else market_rows
+        facts=(s.get("financial/"+sid,[]) or []) if fact_rows is None else fact_rows
         a["next_time_recheck"]=next_time_recheck(day,[x for x in market if x["price_date"]<=session],facts,macro,cfg,benchmark)
         market=[x for x in latest_rows("yahoo_daily",market).values() if x["price_date"]<=session]
         price=max(market,key=lambda x:x["price_date"]) if market else {}
@@ -41,6 +43,8 @@ def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=No
         if provided:
             m=provided
         else:
+            if not facts:raise ValueError("missing financial history")
+            if not benchmark:raise ValueError("benchmark unavailable for discount-rate model")
             m=build_extended(stock,a["profile"],facts,market,benchmark,day,macro=macro,issuer_listings=issuer_count,config=cfg)
         values=value_model(m)
         a.update(status="PROVISIONAL",method=m["method"],scenarios=values,intrinsic_value=values["base"],model_inputs=m,sources=m["sources"],valuation_as_of=m.get("period_end"),valuation_input_status="provided_model" if provided else "automatic_model")
@@ -54,65 +58,103 @@ def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=No
         if "next_time_recheck" not in a:a["input_read_error"]=True
     return a
 
+def assess_independent(s,sid,stock,screen,benchmark,day,cal,macro,issuer_count,config,articles,manifests):
+    # One archive read per type. A failed financial read cannot block
+    # technical analysis; a failed market read cannot erase fundamental inputs.
+    source_errors={}
+    source={}
+    for kind in ("market","financial"):
+        m=manifests.get(kind+"/"+sid)
+        try:source[kind]=s.download(m) if m else []
+        except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError) as e:
+            source[kind]=[];source_errors[kind]=str(e)[:160]
+    try:
+        tech=assess_levels(source["market"],cal["sessions"])
+        if "market" in source_errors:tech.update(status="READ_ERROR",reason=source_errors["market"])
+    except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError,ZeroDivisionError) as e:
+        tech=dict(version=TECH_VERSION,status="UNRESOLVED",reason=str(e)[:200],decision_ready=False)
+    try:
+        f=assess(s,sid,stock,screen,benchmark,day,cal["expected_session"],macro,issuer_count,config,articles,source["market"],source["financial"])
+        if "financial" in source_errors and f["status"]!="PROVISIONAL":f["reason"]="financial archive read failed: "+source_errors["financial"]
+    except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError,ZeroDivisionError) as e:
+        f=dict(stock_id=sid,ticker=stock.get("ticker"),status="UNRESOLVED",intrinsic_value=None,decision_ready=False,reason=str(e)[:400],input_read_error=True)
+    f["fundamental_status"]=f["status"]
+    f["technical_valuation"]=tech
+    f["technical_status"]=tech["status"]
+    f["scope_version"]=SCOPE_VERSION
+    if source_errors:f.update(source_errors=source_errors,input_read_error=True)
+    return f
+
 def run(s,day):
-    screen=s.get("jobs/screen",{})
-    pointer=s.get("jobs/screening-latest",{})
     cycle=day.isoformat()
-    previous=s.get("jobs/valuations-latest",{})
-    oldjob=s.get("jobs/analyze",{})
+    pointer=s.get("jobs/screening-latest",{}) or {}
+    previous=s.get("jobs/valuations-latest",{}) or {}
+    oldjob=s.get("jobs/analyze",{}) or {}
+    # Preserve existing immutable daily publication policy.
     if previous.get("cycle")==cycle:
         return dict(status="ALREADY_PUBLISHED",cycle=cycle,count=previous.get("count"))
-    if not pointer.get("cycle"):raise RuntimeError("no published SCREEN snapshot")
-    rows=s.get("screening/latest",[])
-    if len(rows)!=pointer["count"]:raise RuntimeError("SCREEN readback mismatch")
+    rows=s.get("screening/latest",[]) if pointer.get("cycle") else []
+    if pointer.get("cycle") and len(rows)!=pointer["count"]:raise RuntimeError("SCREEN readback mismatch")
     by_id={r["stock_id"]:r for r in rows}
     holdings=set(s.get("holdings",[]));watch=set(s.get("watchlist",[]))
     ranked={r["stock_id"] for r in rows if r.get("core") is not None}
-    ids=ranked|holdings|watch
-    if not ids:raise RuntimeError("no ranked, held or watched securities")
+    published=s.get("jobs/universe-publish",{})
+    if published.get("status")!="complete":raise RuntimeError("universe publication incomplete")
+    generation=published["generation"]
     universe=s.get("universe",[])
+    eligible={r["id"] for r in universe if r.get("status")=="ELIGIBLE"}
+    if not eligible:raise RuntimeError("empty eligible universe")
+    ids=eligible|holdings|watch
     stocks={r["id"]:r for r in universe};stocks.update({r["id"]:r for r in s.get("portfolio_securities",[])})
     counts=Counter(r.get("cik") for r in universe if r.get("status")=="ELIGIBLE" and r.get("cik"))
     macro=s.get("jobs/config/valuation_macro",MACRO)
-    session=calendar()["expected_session"]
+    cal=calendar();session=cal["expected_session"]
     manifests=manifest_map(s,ids);identity=manifest_identity(manifests)
     news,configs=news_and_configs(s,ids,day)
-    raw,url=yahoo_chart("SPY",5);benchmark=normalize_chart(raw,"SPY",url)["rows"]
-    # Only completed-month adjusted closes feed beta; omit fetched_at and
-    # intraday quotes, which would otherwise trigger meaningless rebuilds.
+    try:
+        raw,url=yahoo_chart("SPY",5);benchmark=normalize_chart(raw,"SPY",url)["rows"]
+    except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError):
+        benchmark=[]
     bench=[(x["price_date"],x.get("adjusted_close")) for x in benchmark if x["price_date"][:7]<day.isoformat()[:7]]
     rank_inputs=[(sid,{k:by_id.get(sid,{}).get(k) for k in ("profile","core_rank","tactical_rank")}) for sid in sorted(ids)]
-    generation=s.get("jobs/universe-publish",{}).get("generation")
     fingerprint=pipeline.digest([generation,session,day.isoformat()[:7],identity,rank_inputs,sorted(holdings),sorted(watch),
-        [(sid,stocks.get(sid,{}),counts.get(stocks.get(sid,{}).get("cik"),0)) for sid in sorted(ids)],news,configs,macro,bench,VERSION,
-        code_identity("analyze_production.py","auto_valuation.py","valuation_extended.py","valuation.py","analytics.py","catalysts.py","change_detection.py")])
-    if oldjob.get("status")=="PUBLISHED_PROVISIONAL" and oldjob.get("attempted")==len(ids) and research_unchanged(oldjob,previous,fingerprint,day):
-        return skip_result("analyze",oldjob,valued=oldjob.get("valued"),expected_session=session)
+        [(sid,stocks.get(sid,{}),counts.get(stocks.get(sid,{}).get("cik"),0)) for sid in sorted(ids)],news,configs,macro,bench,VERSION,TECH_VERSION,SCOPE_VERSION,
+        code_identity("analyze_production.py","technical_valuation.py","auto_valuation.py","valuation_extended.py","valuation.py","analytics.py","catalysts.py","change_detection.py")])
+    if benchmark and oldjob.get("scope_version")==SCOPE_VERSION and oldjob.get("attempted")==len(ids) and research_unchanged(oldjob,previous,fingerprint,day):
+        return skip_result("analyze",oldjob,valued=oldjob.get("valued"),technical_valued=oldjob.get("technical_valued"),expected_session=session)
+    # Prioritize holdings/watchlist and ranked names, but never cut the cohort.
+    ordered=sorted(ids,key=lambda sid:(0 if sid in holdings else 1 if sid in watch else 2 if sid in ranked else 3,sid))
     output=[]
-    # Same-date source snapshot per name; no dependency on all collectors complete.
     def work(sid):
         st=stocks.get(sid,{})
-        try:
-            cfg=configs.get(sid,{}) or {}
-            return assess(s,sid,st,by_id.get(sid,{}),benchmark,day,session,macro,counts.get(st.get("cik"),0),cfg,news[sid])
-        except (ValueError,KeyError,TypeError,RuntimeError,OSError) as e:
-            return dict(stock_id=sid,ticker=st.get("ticker"),status="UNRESOLVED",intrinsic_value=None,decision_ready=False,reason=str(e)[:400],input_read_error=True)
+        return assess_independent(s,sid,st,by_id.get(sid,{}),benchmark,day,cal,macro,counts.get(st.get("cik"),0),configs.get(sid,{}) or {},news[sid],manifests)
     with ThreadPoolExecutor(max_workers=6) as pool:
-        for n,r in enumerate(pool.map(work,sorted(ids)),1):
+        for n,r in enumerate(pool.map(work,ordered),1):
             output.append(r)
-            if n%1000==0:print(json.dumps(dict(stage="progress",assessed=n,target=len(ids))),flush=True)
+            if n%1000==0:print(json.dumps(dict(stage="progress",assessed=n,target=len(ids),fundamental_valued=sum(x["intrinsic_value"] is not None for x in output),technical_valued=sum(x["technical_status"]=="PROVISIONAL_LEVELS" for x in output))),flush=True)
     if {r["stock_id"] for r in output}!=ids or len(output)!=len(ids):raise RuntimeError("ANALYZE coverage mismatch")
-    if s.get("jobs/screening-latest",{})!=pointer:raise RuntimeError("SCREEN changed during analysis; retry next cycle")
+    if s.get("jobs/universe-publish",{}).get("generation")!=generation:raise RuntimeError("universe changed during analysis")
+    # SCREEN changes do not cancel either valuation lane. Rank context can be
+    # older and is explicitly dated; it is never an eligibility gate.
+    rank_changed=s.get("jobs/screening-latest",{})!=pointer
     if s.api.capacity()["db_bytes"]+2*len(canonical(output))+8_000_000>=DB_LIMIT:raise RuntimeError("valuation snapshot exceeds conservative capacity")
-    source_changed=manifest_identity(manifest_map(s,ids))!=identity or s.get("jobs/universe-publish",{}).get("generation")!=generation
+    source_changed=manifest_identity(manifest_map(s,ids))!=identity
     read_errors=sum(bool(r.get("input_read_error")) for r in output)
     next_review=min((r.get("next_time_recheck",cycle) for r in output),default=cycle)
     s.put("valuations/"+cycle,output);s.put("valuations/latest",output)
-    result=dict(status="PUBLISHED_PROVISIONAL",cycle=cycle,screen_cycle=pointer["cycle"],expected_session=session,attempted=len(output),ranked_input=len(ranked),holdings=len(holdings),watchlist=len(watch),valued=sum(r["intrinsic_value"] is not None for r in output),statuses=dict(Counter(r["status"] for r in output)),methods=dict(Counter(r["method"] for r in output if r.get("method"))),unresolved_reasons=dict(Counter(r.get("reason","unknown") for r in output if r["status"]=="UNRESOLVED")),expected_return_available=sum(r.get("expected_return") is not None for r in output),decision_ready=False,model_version=VERSION)
-    result.update(input_fingerprint=None if source_changed or read_errors else fingerprint,input_read_errors=read_errors,next_time_recheck=next_review)
+    result=dict(status="PUBLISHED_PROVISIONAL",cycle=cycle,screen_cycle=pointer.get("cycle"),screen_changed_during_run=rank_changed,
+        expected_session=session,attempted=len(output),eligible=len(eligible),ranked_input=len(ranked&ids),holdings=len(holdings),watchlist=len(watch),
+        scope_version=SCOPE_VERSION,fundamental_attempted=len(output),technical_attempted=len(output),
+        valued=sum(r["intrinsic_value"] is not None for r in output),technical_valued=sum(r["technical_status"]=="PROVISIONAL_LEVELS" for r in output),
+        statuses=dict(Counter(r["status"] for r in output)),technical_statuses=dict(Counter(r["technical_status"] for r in output)),
+        methods=dict(Counter(r["method"] for r in output if r.get("method"))),
+        unresolved_reasons=dict(Counter(r.get("reason","unknown") for r in output if r["status"]=="UNRESOLVED")),
+        expected_return_available=sum(r.get("expected_return") is not None for r in output),decision_ready=False,model_version=VERSION,technical_model_version=TECH_VERSION)
+    result.update(input_fingerprint=None if source_changed or rank_changed or read_errors or not benchmark else fingerprint,input_read_errors=read_errors,next_time_recheck=next_review)
     s.put("jobs/analyze",result)
     print(json.dumps(result,sort_keys=True),flush=True)
     return result
+
 def main():
     result=run(SupabaseState("analyze"),pipeline.today())
     if result.get("status") in ("UP_TO_DATE","ALREADY_PUBLISHED"):print(json.dumps(result,sort_keys=True),flush=True)
