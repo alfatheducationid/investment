@@ -17,12 +17,17 @@ class Storage(Store):
         safe=method=="GET" or (method=="POST" and path=="/rest/v1/rpc/ingestion_capacity_read")
         attempts=4 if safe else 1
         for i in range(attempts):
+            meter=getattr(self,"egress_meter",None)
+            if meter:meter.permit()
             try:
                 with urlopen(Request(URL+path,data=data,headers=h,method=method),timeout=60) as r:
-                    return r.status,r.read()
+                    raw=r.read()
+                    if meter:meter.observe(len(raw),r.headers.get("CF-Cache-Status","") if r.headers else "")
+                    return r.status,raw
             except HTTPError as e:
                 code=e.code
                 raw=e.read()
+                if meter:meter.observe(len(raw),e.headers.get("CF-Cache-Status","") if e.headers else "")
                 if code not in (408,429,500,502,503,504) or i+1==attempts:return code,raw
                 after=e.headers.get("Retry-After","") if e.headers else ""
                 delay=min(120,max(2**(i+1),int(after))) if after.isdigit() else 2**(i+1)

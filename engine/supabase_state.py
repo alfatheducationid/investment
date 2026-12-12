@@ -27,6 +27,8 @@ class SupabaseState:
         self.archive_cache_hits=0
         # Candidate migration is explicitly opt-in. Existing v3 roots remain readable.
         self.partitioned_market_enabled=os.environ.get("PARTITIONED_MARKET_ENABLED")=="1"
+        from .egress_budget import Meter
+        self.api.egress_meter=Meter()
         self.api.capacity();self.api.bucket()
     def rest(self,table,params=None,method="GET",body=None):
         if table not in TABLES or (method!="GET" and table not in WRITE):raise ValueError("table outside engine scope")
@@ -58,6 +60,10 @@ class SupabaseState:
         row=self.one("jobs",{"job_name":"eq."+key})
         return row["checkpoint"] if row else default
     def save_job(self,key,val):
+        if os.environ.get("CHECKPOINT_RPC_ENABLED")=="1":
+            code,raw=self.api.call("/rest/v1/rpc/investment_checkpoint_write","POST",canonical(dict(p_job_name=key,p_checkpoint=val)),{"Content-Type":"application/json"})
+            if not 200<=code<300 or json.loads(raw) is not True:raise RuntimeError("checkpoint RPC verification failed")
+            return
         # Returning the persisted checkpoint is already a write readback.
         # Retain exact equality check; avoid a second full GET.
         result=self.rest("jobs",{"on_conflict":"job_name","select":"job_name,checkpoint"},"POST",[dict(job_name=key,checkpoint=val)])

@@ -195,8 +195,9 @@ def batch(s,kind,day,fn,stocks=None,*,deadline=None):
         j["results"][sid]=result;j["pending"].remove(sid)
         if j["mode"]=="initial":j["attempted_initial"]=sorted(set(j["attempted_initial"]+[sid]))
         if not j["pending"]:j["initial_complete"]=set(stocks).issubset(j["attempted_initial"])
-        s.put("jobs/"+kind,j)
         processed+=1
+        if processed%100==0:s.put("jobs/"+kind,j)
+    s.put("jobs/"+kind,j)
     return dict(processed=processed,mode=j["mode"],pending=len(j["pending"]),initial_complete=j["initial_complete"],results=dict(Counter(x["status"] for x in j["results"].values())),failed=[sid for sid,x in j["results"].items() if x["status"]=="FAILED"])
 def news_universe(s):
     stocks=eligible(s)

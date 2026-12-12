@@ -47,5 +47,7 @@ def run(s,stage,day):
     return dict(status="COLLECTION",stage=stage,**result,unmapped_portfolio_ids=unmapped)
 def main():
     p=argparse.ArgumentParser();p.add_argument("stage",choices=["universe",*COLLECTORS]);a=p.parse_args()
-    print(json.dumps(run(SupabaseState(a.stage),a.stage,pipeline.today()),sort_keys=True),flush=True)
+    from .egress_budget import run_budgeted
+    s=SupabaseState(a.stage)
+    print(json.dumps(run_budgeted(s,lambda:run(s,a.stage,pipeline.today())),sort_keys=True),flush=True)
 if __name__=="__main__":main()

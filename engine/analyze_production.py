@@ -181,6 +181,8 @@ def run(s,day):
     return result
 
 def main():
-    result=run(SupabaseState("analyze"),pipeline.today())
-    if result.get("status") in ("UP_TO_DATE","ALREADY_PUBLISHED"):print(json.dumps(result,sort_keys=True),flush=True)
+    from .egress_budget import run_budgeted
+    s=SupabaseState("analyze")
+    result=run_budgeted(s,lambda:run(s,pipeline.today()))
+    if result.get("status") in ("UP_TO_DATE","ALREADY_PUBLISHED","PAUSED_BUDGET"):print(json.dumps(result,sort_keys=True),flush=True)
 if __name__=="__main__":main()
