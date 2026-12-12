@@ -24,7 +24,7 @@ from .change_detection import code_identity,manifest_map,manifest_identity,news_
 from .technical_valuation import assess_levels,VERSION as TECH_VERSION
 SCOPE_VERSION="independent-valuation-v1"
 
-def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=None,articles=None,market_rows=None,fact_rows=None):
+def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=None,articles=None,market_rows=None,fact_rows=None,fact_proof=None):
     a=dict(stock_id=sid,ticker=stock.get("ticker"),profile=screen.get("profile") or profile(stock),core_rank=screen.get("core_rank"),tactical_rank=screen.get("tactical_rank"),status="UNRESOLVED",intrinsic_value=None,decision_ready=False,model_version=DEEP_VERSION,research_status="UNRESOLVED",scenario_probabilities=None,expected_return=None,margin_of_safety=None)
     try:
         cfg=config or {}
@@ -39,12 +39,19 @@ def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=No
         market=(s.get("market/"+sid,[]) or []) if market_rows is None else market_rows
         facts=(s.get("financial/"+sid,[]) or []) if fact_rows is None else fact_rows
         a["next_time_recheck"]=next_time_recheck(day,[x for x in market if x["price_date"]<=session],facts,macro,cfg,benchmark)
+        if fact_proof and fact_proof.get("next_boundary"):
+            a["next_time_recheck"]=min(a["next_time_recheck"],fact_proof["next_boundary"])
         market=[x for x in latest_rows("yahoo_daily",market).values() if x["price_date"]<=session]
         price=max(market,key=lambda x:x["price_date"]) if market else {}
         a.update(price=price.get("close"),price_date=price.get("price_date"),expected_session=session,price_fresh=price.get("price_date")==session and valid(price))
-        if not facts:raise ValueError("missing financial history")
-        a["financial_context"]=historical_context(stock,a["profile"],facts,day)
-        a["unit_quality"]=share_unit_guard(facts)
+        if not facts and not fact_proof:raise ValueError("missing financial history")
+        if fact_proof:
+            a["financial_context"]=fact_proof["context"]
+            if fact_proof.get("quality_error"):raise ValueError(fact_proof["quality_error"])
+            a["unit_quality"]=fact_proof["quality"]
+        else:
+            a["financial_context"]=historical_context(stock,a["profile"],facts,day)
+            a["unit_quality"]=share_unit_guard(facts)
         if not cfg.get("deep_research"):
             a["research_status"]="FORWARD_EVIDENCE_REQUIRED"
             raise ValueError("issuer-specific material business drivers and sourced forward assumptions required")
@@ -67,21 +74,25 @@ def assess_independent(s,sid,stock,screen,benchmark,day,cal,macro,issuer_count,c
     # technical analysis; a failed market read cannot erase fundamental inputs.
     source_errors={}
     source={}
-    from .market_archive import compatible
-    compact=compatible(market_evidence,manifests.get("market/"+sid),cal["sessions"]) and not config.get("deep_research")
+    from .market_archive import compact_levels
+    from .financial_evidence import usable
+    config=config or {}
+    levels=compact_levels(market_evidence,manifests.get("market/"+sid),cal["sessions"])
+    compact=levels is not None and not config.get("deep_research")
+    fact_proof=financial_evidence if not config.get("deep_research") and usable(financial_evidence,manifests.get("financial/"+sid),stock,screen.get("profile") or profile(stock),day) else None
     for kind in ("market","financial"):
         m=manifests.get(kind+"/"+sid)
         try:
-            source[kind]=market_evidence["market_sample"] if kind=="market" and compact else s.download(m) if m else []
+            source[kind]=market_evidence["market_sample"] if kind=="market" and compact else [] if kind=="financial" and fact_proof else s.download(m) if m else []
         except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError) as e:
             source[kind]=[];source_errors[kind]=str(e)[:160]
     try:
-        tech=dict(market_evidence["levels"]) if compact else assess_levels(source["market"],cal["sessions"])
+        tech=levels if levels is not None else assess_levels(source["market"],cal["sessions"])
         if "market" in source_errors:tech.update(status="READ_ERROR",reason=source_errors["market"])
     except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError,ZeroDivisionError) as e:
         tech=dict(version=TECH_VERSION,status="UNRESOLVED",reason=str(e)[:200],decision_ready=False)
     try:
-        f=assess(s,sid,stock,screen,benchmark,day,cal["expected_session"],macro,issuer_count,config,articles,source["market"],source["financial"])
+        f=assess(s,sid,stock,screen,benchmark,day,cal["expected_session"],macro,issuer_count,config,articles,source["market"],source["financial"],fact_proof=fact_proof)
         if "financial" in source_errors and f["status"]!="PROVISIONAL":f["reason"]="financial archive read failed: "+source_errors["financial"]
     except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError,ZeroDivisionError) as e:
         f=dict(stock_id=sid,ticker=stock.get("ticker"),status="UNRESOLVED",intrinsic_value=None,decision_ready=False,reason=str(e)[:400],input_read_error=True)
@@ -136,9 +147,10 @@ def run(s,day):
     ordered=sorted(ids,key=lambda sid:(0 if sid in holdings else 1 if sid in watch else 2 if sid in ranked else 3,sid))
     output=[]
     market_evidence=s.market_evidence_map(manifests) if hasattr(s,"market_evidence_map") else {}
+    financial_evidence=s.financial_evidence_map(manifests) if hasattr(s,"financial_evidence_map") else {}
     def work(sid):
         st=stocks.get(sid,{})
-        r=assess_independent(s,sid,st,by_id.get(sid,{}),benchmark,day,cal,macro,counts.get(st.get("cik"),0),configs.get(sid,{}) or {},news[sid],manifests,market_evidence.get(sid))
+        r=assess_independent(s,sid,st,by_id.get(sid,{}),benchmark,day,cal,macro,counts.get(st.get("cik"),0),configs.get(sid,{}) or {},news[sid],manifests,market_evidence.get(sid),financial_evidence.get(sid))
         if sid in filing_refs:r["research_sources"]=filing_refs[sid]
         return r
     with ThreadPoolExecutor(max_workers=6) as pool:

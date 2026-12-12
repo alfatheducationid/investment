@@ -44,7 +44,7 @@ def cold_meta(pairs):
     counts={};last={}
     for n,r in pairs:
         d=r["price_date"];counts[d]=counts.get(d,0)+1;last[d]=r
-    return [[d,counts[d],int(valid(last[d]))] for d in sorted(counts)],list(monthly(last.values()).values())
+    return [[d,counts[d],int(valid(last[d]))] for d in sorted(counts)],list(monthly([r for _,r in pairs]).values())
 
 def root_count(root):
     return len(root["hot"])+sum(n for d,n,v in root["cold_dates"] if root["start"]<=d<root["cutoff"])
@@ -139,18 +139,34 @@ def evidence(root,sessions,sha):
     if root["cold"] and any(d>=sessions[-min(252,len(sessions))] for d,_,_ in root["cold_dates"] if d>=root["start"]):return None
     if hot[-1]["price_date"]>sessions[-1]:return None
     cold_months={x["price_date"][:7]:x for x in root["cold_months"] if x["price_date"]>=root["start"]}
-    cold_months.update(monthly(hot))
-    sample={x["price_date"]:x for x in cold_months.values()}
-    for x in hot[-2:]:sample[x["price_date"]]=x
+    cold_months.update(monthly([r for _,r in root["hot"]]))
+    # Positive monthly observations are used only for date-boundary checks
+    # in the no-deep-research lane; append actual latest rows last.
+    sample=[cold_months[k] for k in sorted(cold_months)]+hot[-2:]
+    start=sessions[-min(252,len(sessions))];origin=date.fromisoformat(start);mask=0
+    for x in hot:
+        d=x["price_date"]
+        if d>=start and valid(x):mask|=1<<(date.fromisoformat(d)-origin).days
     return dict(code=evidence_code(),hash=sha,session=sessions[-1],latest=hot[-1],
-        good_dates=[x["price_date"] for x in hot if valid(x)],
+        coverage_start=start,good_days=format(mask,"x"),
+        calendar_hash=sha256(canonical(sessions[-252:])).hexdigest(),
         technical=technical(hot),levels=assess_levels(hot,sessions),
-        market_sample=[sample[k] for k in sorted(sample)])
+        market_sample=sample)
 
 def compatible(e,m,sessions):
     return bool(e and m and is_partitioned(m) and e.get("hash")==m["payload_sha256"]
-        and e.get("code")==evidence_code() and e.get("session")==sessions[-1])
+        and e.get("code")==evidence_code() and e.get("session") and e["session"]<=sessions[-1]
+        and e.get("coverage_start") and e["coverage_start"]<=sessions[-min(201,len(sessions))])
 
 def compact_screen(e,m,sessions):
     if not compatible(e,m,sessions):return None
-    return e["technical"],sum(d not in set(e["good_dates"]) for d in sessions[-201:])
+    origin=date.fromisoformat(e["coverage_start"]);mask=int(e["good_days"],16)
+    return e["technical"],sum(not (mask>>(date.fromisoformat(d)-origin).days)&1 for d in sessions[-201:])
+
+def compact_levels(e,m,sessions):
+    if not compatible(e,m,sessions):return None
+    if e["session"]==sessions[-1] and e.get("calendar_hash")==sha256(canonical(sessions[-252:])).hexdigest():
+        return dict(e["levels"])
+    if e.get("latest") and e["latest"]["price_date"]<sessions[-1]:
+        return assess_levels([e["latest"]],sessions)
+    return None

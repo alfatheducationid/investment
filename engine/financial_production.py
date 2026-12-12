@@ -63,8 +63,9 @@ def check_one(s,stock,day):
     sub=pipeline.submissions(cik)
     ids=pipeline.filing_ids(sub)
     manifest=s.manifest("financial/"+sid) if hasattr(s,"manifest") else None
+    from .financial_evidence import build as build_valuation_proof,usable as usable_valuation_proof
     cached=reusable_health(row,manifest,stock,sub,ids,day)
-    if cached is not None:
+    if cached is not None and usable_valuation_proof(cached.get("valuation_context_proof"),manifest,stock,profile(stock),day):
         if sub.get("cik") is not None:cached["research_sources"]=references(sub,day)
         s.save_financial_health(sid,cached)
         return dict(status="CHECKED",filing_status=cached["filing_status"],annual_status=cached["annual_status"],metric_status=cached["metric_status"],refresh_reasons=[],refresh_key=pipeline.digest([FACT_SCHEMA_VERSION,sorted(ids),cached.get("latest_filing"),cached.get("latest_annual")]))
@@ -76,6 +77,8 @@ def check_one(s,stock,day):
             max_filed=max((x.get("filed") or "" for x in facts),default=""),
             annual_matched=bool(annual and any(x.get("accession")==annual["accession"] and x.get("end")==annual["period"] for x in facts)),
             stock_context=pipeline.digest([profile(stock),stock.get("issuer_evidence",{})]))
+        try:health["valuation_context_proof"]=build_valuation_proof(stock,facts,day,manifest["payload_sha256"])
+        except (ValueError,KeyError,TypeError,RuntimeError,ZeroDivisionError):pass # full analysis fallback
     # Source links are taken from the submissions response already fetched.
     # No additional per-name requests or assertion of reviewed guidance.
     if sub.get("cik") is not None:health["research_sources"]=references(sub,day)

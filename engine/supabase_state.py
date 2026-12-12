@@ -50,7 +50,9 @@ class SupabaseState:
     def upsert(self,table,conflict,rows):
         for i in range(0,len(rows),100):
             batch=rows[i:i+100]
-            result=self.rest(table,{"on_conflict":conflict},"POST",batch)
+            # Only identity columns are needed for the existing write-count gate.
+            # Avoid echoing large market evidence or valuation rows.
+            result=self.rest(table,{"on_conflict":conflict,"select":conflict},"POST",batch)
             if len(result)!=len(batch):raise RuntimeError(f"{table} write count mismatch")
     def job(self,key,default=None):
         row=self.one("jobs",{"job_name":"eq."+key})
@@ -119,9 +121,17 @@ class SupabaseState:
         if not ids:return {}
         out={}
         # Select only the compact proof, not the entire raw snapshot.
-        for r in self.rows("market_data",{"select":"stock_id,evidence:data->market_evidence"},order="stock_id.asc"):
-            if r["stock_id"] in ids and r.get("evidence"):out[r["stock_id"]]=r["evidence"]
+        fields=["code","hash","session","coverage_start"]
+        fields+=["good_days","technical"] if self.stage=="screen" else ["latest","calendar_hash","levels","market_sample"]
+        select="stock_id,"+",".join(k+":data->market_evidence->"+(">" if k in ("code","hash","session","coverage_start","good_days","calendar_hash") else "")+k for k in fields)
+        for r in self.rows("market_data",{"select":select},order="stock_id.asc"):
+            if r["stock_id"] in ids and r.get("hash"):out[r["stock_id"]]={k:r.get(k) for k in fields}
         return out
+    def financial_evidence_map(self,manifests):
+        ids={m["stock_id"] for k,m in manifests.items() if k.startswith("financial/")}
+        if not ids:return {}
+        return {r["stock_id"]:r["proof"] for r in self.rows("financials",{"select":"stock_id,proof:data->health->valuation_context_proof"},order="stock_id.asc")
+                if r["stock_id"] in ids and r.get("proof")}
     def _write_partition_object(self,value,path,count):
         from .market_archive import pack
         m,blob=pack(value,path,count)
