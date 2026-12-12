@@ -92,11 +92,14 @@ def read_one(s,stock,manifests,cal,old,previous_sessions=None):
     except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError):
         return dict(id=stock["id"],ticker=stock["ticker"],exchange=stock.get("exchange"),hash=sha,freshness="READ_ERROR",history="UNVERIFIED",first=None,last=None,close=None,expected=None,available=None,missing=None,internal=None,trailing=None,invalid=None,gap_dates=[],invalid_dates=[],recent_missing=None,leading_verified=False)
 def load_details(s,summary):
+    cached=getattr(s,"_market_audit_details",None)
+    if cached and cached[0]==summary.get("audit_id"):return cached[1]
     result={}
     for i in range(summary.get("chunks",0)):
         x=s.get("jobs/market-health-"+str(summary["slot"])+"-"+str(i),{})
         if x.get("audit_id")!=summary.get("audit_id"):return {}
         result.update({r["id"]:r for r in x["rows"]})
+    s._market_audit_details=(summary.get("audit_id"),result)
     return result
 def publish(s,stocks,cal,rows,prior,repair):
     from .pipeline import digest
@@ -114,6 +117,7 @@ def publish(s,stocks,cal,rows,prior,repair):
       invalid_bars=sum(r.get("invalid") or 0 for r in rows),stocks_with_gaps=sum(bool((r.get("internal") or 0)+(r.get("invalid") or 0)) for r in rows),
       repair=repair)
     s.put("jobs/market-health",summary)
+    s._market_audit_details=(audit_id,{r["id"]:r for r in ordered})
     return summary
 def audit(s,stocks,cal,old=None):
     prior=s.get("jobs/market-health",{})
@@ -123,7 +127,7 @@ def audit(s,stocks,cal,old=None):
         compatible=(prior.get("generation")==s.get("jobs/universe-publish",{}).get("generation") and prev.get("version")==VERSION and prev.get("calendar_source")==cal.get("calendar_source"))
         old=load_details(s,prior) if compatible else {}
         previous_sessions=prior.get("audit_sessions") if compatible else None
-    manifests={m["state_key"]:m for m in s.rows("raw_storage_manifest",{"select":"state_key,stock_id,object_path,payload_sha256,compressed_bytes,record_count"},order="state_key.asc") if m["state_key"].startswith("market/") and m["stock_id"] in stocks}
+    manifests={m["state_key"]:m for m in s.rows("raw_storage_manifest",{"select":"state_key,stock_id,object_path,payload_sha256,compressed_bytes,record_count","state_key":"like.market/*"},order="state_key.asc") if m["state_key"].startswith("market/") and m["stock_id"] in stocks}
     with ThreadPoolExecutor(max_workers=6) as pool:
         rows=list(pool.map(lambda st:read_one(s,st,manifests,cal,old.get(st["id"]),previous_sessions),stocks.values()))
     return rows
@@ -196,7 +200,9 @@ def run_batch(s,stocks,day,*,limit=1000,budget=5*3600,workers=4):
     seen=set(retry["attempted"]);attempted_initial=set(job.get("attempted_initial",[]))&set(stocks)
     rows=audit(s,stocks,cal)
     todo=[r for r in sorted(rows,key=lambda r:(repair_order(r),r.get("last") or "",r["id"])) if (priority(r)<3 or r["id"] not in attempted_initial) and r["id"] not in seen]
-    summary=publish(s,stocks,cal,rows,old,dict(session=session,attempted=len(seen),pending=len(todo),status="AUDITED"))
+    # Publish a new session immediately, then one snapshot per completed batch.
+    # No duplicate full audit response at the start of subsequent batches.
+    summary=old if old.get("generation")==gen and old.get("calendar",{}).get("expected_session")==session and old.get("audit_id") else publish(s,stocks,cal,rows,old,dict(session=session,attempted=len(seen),pending=len(todo),status="AUDITED"))
     print(json.dumps(dict(stage="market_health_audit",summary={k:v for k,v in summary.items() if k!="calendar"})),flush=True)
     # The latest completed session may be today's session after close.
     cutoff=max(day,date.fromisoformat(session)+timedelta(days=1))
@@ -220,7 +226,7 @@ def run_batch(s,stocks,day,*,limit=1000,budget=5*3600,workers=4):
             for sid,result in batch:
                 seen.add(sid);attempted_initial.add(sid);retry["outcomes"][sid]=result;results[sid]=result;processed+=1
             retry["attempted"]=sorted(seen)
-            if processed%25<workers:s.put("jobs/market-health-repair",retry)
+            if processed%100<workers:s.put("jobs/market-health-repair",retry)
             if any("HTTP 429" in r.get("reason","") or "extended cooldown" in r.get("reason","") for _,r in batch):
                 paused=True;break
     s.put("jobs/market-health-repair",retry)

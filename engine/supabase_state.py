@@ -208,6 +208,8 @@ class SupabaseState:
             if code not in (200,204,404):raise RuntimeError("old object cleanup failed; new snapshot remains verified")
     def save_financial_health(self,sid,health,metrics=None):
         row=self.one("financials",{"stock_id":"eq."+sid})
+        return self.save_financial_health_from_row(sid,row,health,metrics)
+    def save_financial_health_from_row(self,sid,row,health,metrics=None):
         if not row:raise RuntimeError("financial snapshot missing")
         data=dict(row["data"],health=health)
         if metrics is not None:data["annual_metrics"]=metrics

@@ -160,12 +160,15 @@ def compatible(e,m,sessions):
 
 def compact_screen(e,m,sessions):
     if not compatible(e,m,sessions):return None
-    origin=date.fromisoformat(e["coverage_start"]);mask=int(e["good_days"],16)
-    return e["technical"],sum(not (mask>>(date.fromisoformat(d)-origin).days)&1 for d in sessions[-201:])
+    try:
+        origin=date.fromisoformat(e["coverage_start"]);mask=int(e["good_days"],16)
+        if not isinstance(e.get("technical"),dict):return None
+        return e["technical"],sum(not (mask>>(date.fromisoformat(d)-origin).days)&1 for d in sessions[-201:])
+    except (ValueError,TypeError,KeyError):return None
 
 def compact_levels(e,m,sessions):
     if not compatible(e,m,sessions):return None
-    if e["session"]==sessions[-1] and e.get("calendar_hash")==sha256(canonical(sessions[-252:])).hexdigest():
+    if e["session"]==sessions[-1] and e.get("calendar_hash")==sha256(canonical(sessions[-252:])).hexdigest() and isinstance(e.get("levels"),dict):
         return dict(e["levels"])
     if e.get("latest") and e["latest"]["price_date"]<sessions[-1]:
         return assess_levels([e["latest"]],sessions)

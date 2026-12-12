@@ -67,7 +67,8 @@ def check_one(s,stock,day):
     cached=reusable_health(row,manifest,stock,sub,ids,day)
     if cached is not None and usable_valuation_proof(cached.get("valuation_context_proof"),manifest,stock,profile(stock),day):
         if sub.get("cik") is not None:cached["research_sources"]=references(sub,day)
-        s.save_financial_health(sid,cached)
+        if hasattr(s,"save_financial_health_from_row"):s.save_financial_health_from_row(sid,row,cached)
+        else:s.save_financial_health(sid,cached)
         return dict(status="CHECKED",filing_status=cached["filing_status"],annual_status=cached["annual_status"],metric_status=cached["metric_status"],refresh_reasons=[],refresh_key=pipeline.digest([FACT_SCHEMA_VERSION,sorted(ids),cached.get("latest_filing"),cached.get("latest_annual")]))
     facts=s.download(manifest) if manifest and hasattr(s,"download") else s.get("financial/"+sid,[]) or []
     health=audit(stock,sub,facts,day)
@@ -91,7 +92,8 @@ def check_one(s,stock,day):
     if row and facts:
         # Only update health and recomputed annual metrics. Never call
         # archive(), rewrite the rolling history, or fetch companyfacts here.
-        s.save_financial_health(sid,health,metrics=fundamentals(facts))
+        if hasattr(s,"save_financial_health_from_row"):s.save_financial_health_from_row(sid,row,health,metrics=fundamentals(facts))
+        else:s.save_financial_health(sid,health,metrics=fundamentals(facts))
     return dict(status="CHECKED",filing_status=health["filing_status"] if row and facts else "MISSING",annual_status=health["annual_status"],metric_status=health["metric_status"],refresh_reasons=reasons,refresh_key=key)
 
 def refresh_one(s,stock,day,key):
@@ -165,7 +167,7 @@ def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=3):
                             refreshed+=int(r["status"]=="REFRESHED")
                             job["refresh_results"][sid]=r
                             if r["status"]=="REFRESHED" or not r.get("retryable"):job["refresh_pending"].pop(sid,None)
-                    if processed%25<workers:save()
+                    if processed%100<workers:save()
                 save()
                 print(json.dumps(dict(stage="financial_"+phase,checked=checked,refreshed=refreshed,pending=len(job["pending"]),check_pending=len(job["check_pending"]),refresh_pending=len(job["refresh_pending"]))),flush=True)
     if s.get("jobs/universe-publish",{}).get("generation")!=gen:raise RuntimeError("universe changed during financial collection")

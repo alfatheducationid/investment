@@ -55,6 +55,8 @@ class Egress(unittest.TestCase):
         facts=[fact("Revenues",2025)]
         health=audit(stock,SUB,facts,DAY)
         health["archive_proof"]=dict(version=1,code=proof_code(),hash="sha",audited_day=DAY.isoformat(),max_filed="2026-02-01",annual_matched=True,stock_context=pipeline.digest([profile(stock),{}]))
+        from engine.financial_evidence import build
+        health["valuation_context_proof"]=build(stock,facts,DAY,"sha")
         row=dict(data=dict(fact_schema_version=FACT_SCHEMA_VERSION,health=health,annual_metrics={}),filing_ids=["a"])
         self.assertIsNotNone(reusable_health(row,{"payload_sha256":"sha"},stock,SUB,["a"],DAY))
         self.assertIsNone(reusable_health(row,{"payload_sha256":"changed"},stock,SUB,["a"],DAY))
