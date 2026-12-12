@@ -151,6 +151,8 @@ def financial(s,r,day,*,force_refresh=False,refresh_key=None):
     from .financial_health import audit
     schema_current=not hasattr(s,'financial_schema_version') or s.financial_schema_version(sid)==FACT_SCHEMA_VERSION
     health=audit(r,submission,old,day) if old and hasattr(s,"save_financial_health") else None
+    from .filing_evidence import references
+    if health is not None and submission.get("cik") is not None:health["research_sources"]=references(submission,day)
     if not force_refresh and old and current and set(current).issubset(prior) and schema_current and (health is None or health["filing_status"]=="LATEST"):
         s.put(k,active_rows("sec_facts",old,day))
         if health is not None:s.save_financial_health(sid,health)
@@ -170,6 +172,7 @@ def financial(s,r,day,*,force_refresh=False,refresh_key=None):
     s.put(fkey,sorted(set(prior)|set(current)))
     if hasattr(s,"save_financial_health"):
         health=audit(r,submission,merged,day)
+        if submission.get("cik") is not None:health["research_sources"]=references(submission,day)
         if refresh_key:health.update(refresh_key=refresh_key,refresh_date=day.isoformat())
         s.save_financial_health(sid,health)
     return dict(new=len(changes),filing_changed=True)

@@ -74,11 +74,18 @@ def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=3):
         job["refresh_pending"]={k:v for k,v in job.get("refresh_pending",{}).items() if k in stocks}
         known=set(job.get("check_results",{}))|set(job["check_pending"])
         job["check_pending"].extend(sorted(set(stocks)-known))
-    if job.get("cycle")==day.isoformat() and job.get("phase")=="COMPLETE" and not job["check_pending"] and not job["refresh_pending"] and set(job.get("check_results",{}))==set(stocks):
+    if job.get("fact_schema_version")==FACT_SCHEMA_VERSION and job.get("cycle")==day.isoformat() and job.get("phase")=="COMPLETE" and not job["check_pending"] and not job["refresh_pending"] and set(job.get("check_results",{}))==set(stocks):
         from .change_detection import skip_result
         unresolved=sum(x.get("status")=="FAILED" for x in job.get("results",{}).values())
         return skip_result("collect-financial",job,"DAILY_CHECK_COMPLETE",
             phase="COMPLETE",checked=0,refreshed=0,check_pending=0,refresh_pending=0,retryable=0,unresolved_attempts=unresolved,initial_complete=job.get("initial_complete"))
+    if job.get("fact_schema_version")!=FACT_SCHEMA_VERSION:
+        # Recheck completed names once for genuinely new material driver schema.
+        # Preserve the existing queue and initial-attempt coverage; no deletion.
+        job["check_pending"]=sorted(stocks)
+        job["check_results"]={}
+        job["refresh_results"]={}
+        job["fact_schema_version"]=FACT_SCHEMA_VERSION
     deadline=time.monotonic()+budget
     attempted=set(job["attempted_initial"]);processed=0;checked=0;refreshed=0
     def save():

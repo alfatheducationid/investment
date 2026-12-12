@@ -23,7 +23,7 @@ class Changes(unittest.TestCase):
         self.assertFalse(clean_session(old,dict(job,pending=["a"]),cal,"g",1))
         self.assertFalse(clean_session(old,job,cal,"new",1))
     def test_financial_completed_no_write(self):
-        s=Memory();s.d["jobs/collect-financial"]={"engine_version":"financial-two-phase-v1","generation":"g","cycle":DAY.isoformat(),"phase":"COMPLETE","check_pending":[],"refresh_pending":{},"pending":[],"check_results":{"a":{"status":"CHECKED"}},"results":{"a":{"status":"CHECKED"}}}
+        s=Memory();s.d["jobs/collect-financial"]={"engine_version":"financial-two-phase-v1","fact_schema_version":__import__("engine.financial",fromlist=["FACT_SCHEMA_VERSION"]).FACT_SCHEMA_VERSION,"generation":"g","cycle":DAY.isoformat(),"phase":"COMPLETE","check_pending":[],"refresh_pending":{},"pending":[],"check_results":{"a":{"status":"CHECKED"}},"results":{"a":{"status":"CHECKED"}}}
         with patch.object(s,"put") as write,patch("engine.financial_production.check_one") as check:
             r=run(s,{"a":{"id":"a"}},DAY)
             write.assert_not_called();check.assert_not_called()
