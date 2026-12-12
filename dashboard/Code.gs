@@ -8,6 +8,7 @@ const ICC_REPO = 'alfatheducationid/investment';
 const ICC_GITHUB = 'https://api.github.com/repos/' + ICC_REPO + '/actions/runs?per_page=100';
 const ICC_TABS = ['DASHBOARD','AUTOMATION','COVERAGE','STRATEGY','PORTFOLIO','OPPORTUNITIES','LOG'];
 const ICC_ZONE = 'Asia/Jakarta';
+const ICC_VERSION = '2026-12-12.dual-valuation';
 const ICC_GITHUB_INTERVAL = 15 * 60 * 1000;
 
 function onOpen() {
@@ -114,7 +115,7 @@ function writeGithub(ss, runs) {
   const names=['UNIVERSE','COLLECT MARKET','COLLECT FINANCIAL','COLLECT NEWS','SCREEN','ANALYZE','TEST'];
   runs=runs.slice().sort((m,n)=>String(n.created_at).localeCompare(String(m.created_at)));
   a.getRange('C5:F11').setValues(names.map(n=>{
-    const r=runs.find(v=>v.name===n);
+    const r=runs.find(v=>v.name===n && v.conclusion!=='skipped');
     return [r?statusOf(r):'NO RECENT RUN',r?safeText(String(r.conclusion||'').toUpperCase()):'',
       r?safeText(r.updated_at):'',r?safeText(r.html_url):'https://github.com/'+ICC_REPO+'/actions'];
   }));
@@ -144,8 +145,8 @@ function writeSupabase(ss,x) {
   }));
   c.getRange('E19:E20').setValues([[Number(x.screening)],[Number(x.valuations)]]);
   pf.getRange('B5:B6').setValues([[Number(x.portfolio)],[Number(x.transactions)]]);
-  const modes=[released?'ACTIVE':'CONDITIONAL',released?'ACTIVE':'GATED',released?'ACTIVE':'GATED',released?'ACTIVE':'GATED',x.screen_mode?'PROVISIONAL':'DISABLED','DISABLED','ACTIVE'];
-  const notes=['Weekly universe refresh','Independent market collection','Independent financial collection','Independent news collection; RSS coverage only','Provisional ranking; no decision-ready signal','Production not released','Offline tests only'];
+  const modes=[released?'ACTIVE':'CONDITIONAL',released?'ACTIVE':'GATED',released?'ACTIVE':'GATED',released?'ACTIVE':'GATED',x.screen_mode?'PROVISIONAL':'PENDING',x.research&&x.research.analyze?'PROVISIONAL':'PENDING','ACTIVE'];
+  const notes=['Weekly universe refresh','Independent market collection','Independent financial collection','Independent news collection; RSS coverage only','Provisional ranking; no decision-ready signal','Fundamental and technical assessment; provisional','Offline tests only'];
   a.getRange('B5:B11').setValues(modes.map(v=>[v]));
   a.getRange('G5:G11').setValues(notes.map(v=>[v]));
   a.getRange('B15:C19').setValues([
@@ -157,7 +158,7 @@ function writeSupabase(ss,x) {
   ]);
   a.getRange('A16').setValue('Universe classification');
   c.getRange('C12').setValue('Verified classification version');
-  d.getRange('A3:C3').setValues([['Last Supabase sync (WIB)',stamp,'Supabase data snapshot']]);
+  d.getRange('A3:C3').setValues([['Last Supabase sync (WIB)',stamp,'Supabase data snapshot | '+ICC_VERSION]]);
 }
 
 function writeMarketHealth(ss,h) {
@@ -284,6 +285,75 @@ function refreshFinancialDetail(ss,p,endpoint,token,h,force) {
   p.setProperty('ICC_FINANCIAL_DETAIL_SYNC',String(Date.now()));
 }
 
+
+function writeResearchHealth(ss,x) {
+  const d=ss.getSheetByName('DASHBOARD'),c=ss.getSheetByName('COVERAGE');
+  const r=x.research||{},s=r.screen||{},a=r.analyze||{},sp=r.screen_pointer||{},vp=r.valuation_pointer||{};
+  const eligible=Number(x.counts.ELIGIBLE||0);
+  const sv=!!sp.cycle&&sp.cycle===s.cycle&&Number(sp.count)===Number(s.attempted);
+  const av=!!vp.cycle&&vp.cycle===a.cycle&&Number(vp.count)===Number(a.attempted);
+  const split=av&&a.scope_version==='independent-valuation-v1';
+  const expected=x.market_health&&x.market_health.expected_session;
+  const val=(ok,n)=>ok&&typeof n==='number'?n:'NOT AVAILABLE';
+  const delta=(ok,total,success)=>ok&&Number.isFinite(total)&&Number.isFinite(success)?Math.max(0,total-success):'NOT AVAILABLE';
+  const pct=(ok,n,total)=>ok&&typeof n==='number'&&total>0?n/total:'NOT AVAILABLE';
+  const screening=[
+    ['SCREENING — LATEST PUBLISHED','VALUE','DEFINITION'],
+    ['Published cycle',safeText(sp.cycle||'NONE'),sv?'Checkpoint matches published count':'Checkpoint not confirmed'],
+    ['Expected market session',safeText(expected||'UNKNOWN'),'Latest completed session'],
+    ['Screen market session',safeText(s.market_session||'UNKNOWN'),s.market_session===expected&&expected?'CURRENT':'OLDER / UNKNOWN'],
+    ['Target eligible stocks',eligible,'Current universe'],
+    ['Assessed',val(sv,s.attempted),'Latest snapshot only'],
+    ['Valid fundamental score',val(sv,s.valid_fundamental),'Independent scoring availability'],
+    ['Valid technical score',val(sv,s.valid_technical),'Independent scoring availability'],
+    ['Composite ranked',val(sv,s.ranked),'Not a valuation eligibility gate'],
+    ['Unranked',delta(sv,s.attempted,s.ranked),'Assessed but no composite rank'],
+    ['Decision ready',s.decision_ready===true?'YES':'NO','Provisional scores are not approved trades']
+  ];
+  const valuation=[
+    ['VALUATION — LATEST PUBLISHED','VALUE','DEFINITION'],
+    ['Published cycle',safeText(vp.cycle||'NONE'),av?'Checkpoint matches published count':'Checkpoint not confirmed'],
+    ['Assessment scope',split?'INDEPENDENT':'LEGACY / NOT PUBLISHED',split?'Both lanes, full eligible scope':'Prior ranked-only snapshot or no result'],
+    ['Expected market session',safeText(expected||'UNKNOWN'),'Latest completed session'],
+    ['Valuation market session',safeText(a.expected_session||'UNKNOWN'),a.expected_session===expected&&expected?'CURRENT':'OLDER / UNKNOWN'],
+    ['Current eligible universe',eligible,'Target each lane, plus any extra holdings/watchlist'],
+    ['Fundamental assessed',val(av,split?a.fundamental_attempted:a.attempted),'Latest published snapshot; legacy count if applicable'],
+    ['Fundamental valued',val(av,a.valued),'Positive provisional intrinsic value'],
+    ['Fundamental unresolved',delta(av,split?a.fundamental_attempted:a.attempted,a.valued),'Within assessed cohort'],
+    ['Fundamental success rate',pct(av,a.valued,split?a.fundamental_attempted:a.attempted),'Valued / assessed; not % universe'],
+    ['Technical assessed',val(split,a.technical_attempted),'Independent lane; no legacy estimate'],
+    ['Technical levels produced',val(split,a.technical_valued),'Provisional support/resistance and R/R'],
+    ['Technical unresolved',delta(split,a.technical_attempted,a.technical_valued),'Within assessed cohort'],
+    ['Technical success rate',pct(split,a.technical_valued,a.technical_attempted),'Levels produced / assessed'],
+    ['Technical stale price',split?Number((a.technical_statuses||{}).STALE_PRICE||0):'NOT AVAILABLE','At time of published run'],
+    ['Expected return available',val(av,a.expected_return_available),'Evidence-based scenario return only'],
+    ['Decision ready',a.decision_ready===true?'YES':'NO','Not approved investment decisions']
+  ];
+  d.getRange('A49:C59').setValues(screening);
+  d.getRange('E49:G65').setValues(valuation);
+  for(const range of ['A49:C49','E49:G49'])d.getRange(range).setBackground('#17365d').setFontColor('#ffffff').setFontWeight('bold');
+  d.getRange('A50:C59').setWrap(true);d.getRange('E50:G65').setWrap(true);
+  d.getRange('F58').setNumberFormat('0.00%');d.getRange('F62').setNumberFormat('0.00%');
+  d.getRange('E10:G11').setValues([
+    ['SCREEN',sv?'PROVISIONAL':'PENDING',sv?s.ranked+' ranked | '+s.cycle:'No confirmed snapshot'],
+    ['ANALYZE',av?'PROVISIONAL':'PENDING',av?a.valued+' fundamental | '+(split?a.technical_valued+' technical':'technical pending'):'No confirmed snapshot']
+  ]);
+  c.getRange('B19:G20').setValues([
+    [eligible,val(sv,s.attempted),val(sv,s.ranked),sv?Number(sp.count):'',delta(sv,s.attempted,s.ranked),''],
+    [eligible,val(av,a.attempted),val(av,a.valued),av?Number(vp.count):'',delta(av,a.attempted,a.valued),'']
+  ]);
+  c.getRange('A19:A20').setValues([['Screening (latest cycle)'],['Fundamental valuation (latest cycle)']]);
+}
+function dashboardGet(url,token) {
+  let r;
+  for(let i=0;i<3;i++){
+    r=UrlFetchApp.fetch(url,{method:'get',headers:{'x-dashboard-token':token},followRedirects:false,muteHttpExceptions:true});
+    if(![408,502,503,504].includes(r.getResponseCode())||i===2)return r;
+    Utilities.sleep(i===0?1000:3000);
+  }
+  return r;
+}
+
 function refreshDashboard(force) {
   const p=PropertiesService.getUserProperties(),id=p.getProperty('ICC_SHEET_ID'),token=p.getProperty('ICC_TOKEN'),endpoint=p.getProperty('ICC_ENDPOINT');
   if(!id||!token||!endpoint)return false;
@@ -295,12 +365,13 @@ function refreshDashboard(force) {
     try {
       if(!/^https:\/\/[a-z0-9]+\.supabase\.co\/functions\/v1\/investment-dashboard$/.test(endpoint))
         throw Error('Invalid monitoring endpoint');
-      const r=UrlFetchApp.fetch(endpoint,{method:'get',headers:{'x-dashboard-token':token},followRedirects:false,muteHttpExceptions:true});
+      const r=dashboardGet(endpoint,token);
       if(r.getResponseCode()!==200){sbDetail='Supabase HTTP '+r.getResponseCode()+'; prior data retained';throw Error('HTTP_FAILURE');}
       const x=JSON.parse(r.getContentText());
       writeSupabase(ss,x);
       writeMarketHealth(ss,x.market_health);
       writeFinancialHealth(ss,x.financial_health);
+      writeResearchHealth(ss,x);
       sbOk=true;sbDetail='Supabase OK';
       try{refreshMarketDetail(ss,p,endpoint,token,x.market_health,force===true);}catch(_){sbDetail+='; market detail update failed (prior snapshot retained)';}
       try{refreshFinancialDetail(ss,p,endpoint,token,x.financial_health,force===true);}catch(_){sbDetail+='; financial detail update failed (prior snapshot retained)';}
