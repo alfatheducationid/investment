@@ -119,12 +119,10 @@ def queue(s,kind,day,ids):
         return dict(mode="initial",pending=new,attempted_initial=j.get("attempted_initial",[]),initial_complete=False,results={},cycle=day)
     if j.get("cycle")==day:return j
     return dict(mode="maintenance",pending=ids,attempted_initial=j.get("attempted_initial",[]),initial_complete=True,results={},cycle=day)
-def market(s,r,day,*,force_full=False,expected_session=None):
-    sid=r["id"];k="market/"+sid;old=s.get(k,[])
+def market(s,r,day,*,force_full=False,expected_session=None,sessions=None):
+    sid=r["id"];k="market/"+sid
     symbol=r["ticker"].replace(".","-")
     start=years_before(day,5).isoformat()
-    latest=latest_rows("yahoo_daily",old)
-    full=force_full or not latest or max(x[0] for x in latest)<(day-timedelta(days=25)).isoformat()
     def pull(full):
         if full:p,url=yahoo_chart(symbol,5)
         else:
@@ -137,6 +135,12 @@ def market(s,r,day,*,force_full=False,expected_session=None):
         if rows[-1]["price_date"]<(day-timedelta(days=7)).isoformat():raise ValueError("stale completed daily bars")
         if n["gap_dates"]:raise ValueError("provider bar gaps")
         return rows
+    if hasattr(s,"collect_partitioned_market"):
+        result=s.collect_partitioned_market(r,day,pull,force_full=force_full,expected_session=expected_session,sessions=sessions)
+        if result is not None:return result
+    old=s.get(k,[])
+    latest=latest_rows("yahoo_daily",old)
+    full=force_full or not latest or max(x[0] for x in latest)<(day-timedelta(days=25)).isoformat()
     rows=pull(full)
     if not full and any((x["dividends"],x["split_factor"])!=(latest.get((x["price_date"],),{}).get("dividends",0),latest.get((x["price_date"],),{}).get("split_factor",1)) for x in rows):rows=pull(True)
     changes=delta("yahoo_daily",rows,old)

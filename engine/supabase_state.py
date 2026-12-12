@@ -1,6 +1,6 @@
 """Persistent State adapter for the twelve-table schema. No trade write paths.
 Content-addressed rolling snapshots, verified before publishing the manifest."""
-import argparse,gzip,hashlib,json
+import argparse,gzip,hashlib,json,os
 from collections import OrderedDict
 from threading import Lock
 from datetime import timedelta
@@ -25,6 +25,8 @@ class SupabaseState:
         self._archive_cache_lock=Lock()
         self.archive_egress_bytes=0
         self.archive_cache_hits=0
+        # Candidate migration is explicitly opt-in. Existing v3 roots remain readable.
+        self.partitioned_market_enabled=os.environ.get("PARTITIONED_MARKET_ENABLED")=="1"
         self.api.capacity();self.api.bucket()
     def rest(self,table,params=None,method="GET",body=None):
         if table not in TABLES or (method!="GET" and table not in WRITE):raise ValueError("table outside engine scope")
@@ -72,7 +74,7 @@ class SupabaseState:
         self.save_job("universe-publish",{"status":"complete","generation":generation,"count":len(rows)})
     def manifest(self,key):
         return self.one("raw_storage_manifest",{"state_key":"eq."+key})
-    def download(self,m,*,force_remote=False):
+    def _read_object(self,m,*,force_remote=False):
         identity=(m["object_path"],m["payload_sha256"],m["compressed_bytes"],m["record_count"])
         with self._archive_cache_lock:
             blob=None if force_remote else self._archive_cache.get(identity)
@@ -88,7 +90,7 @@ class SupabaseState:
         raw=gzip.decompress(blob)
         if len(blob)!=m["compressed_bytes"] or hashlib.sha256(raw).hexdigest()!=m["payload_sha256"]:raise RuntimeError("object hash mismatch")
         rows=json.loads(raw)
-        if len(rows)!=m["record_count"]:raise RuntimeError("object row count mismatch")
+        if isinstance(rows,list) and len(rows)!=m["record_count"]:raise RuntimeError("object row count mismatch")
         # Store only verified compressed bytes; each caller receives a new
         # decoded object, so mutation cannot poison later readers.
         if downloaded and len(blob)<=ARCHIVE_CACHE_BYTES:
@@ -100,8 +102,81 @@ class SupabaseState:
                     _,removed=self._archive_cache.popitem(last=False)
                     self._archive_cache_bytes-=len(removed)
         return rows
+    def download(self,m,*,force_remote=False):
+        from .market_archive import is_partitioned,validate_root,reconstruct
+        data=self._read_object(m,force_remote=force_remote)
+        if is_partitioned(m):
+            return reconstruct(validate_root(data,m),lambda desc:self._read_object(desc,force_remote=force_remote))
+        if not isinstance(data,list):raise RuntimeError("invalid archive object type")
+        return data
+    def market_audit(self,m,stock,sessions):
+        from .market_archive import is_partitioned,validate_root,market_audit
+        if not is_partitioned(m):return None
+        return market_audit(validate_root(self._read_object(m),m),stock,sessions,m["payload_sha256"])
+    def market_evidence_map(self,manifests):
+        from .market_archive import is_partitioned
+        ids={m["stock_id"] for m in manifests.values() if is_partitioned(m)}
+        if not ids:return {}
+        out={}
+        # Select only the compact proof, not the entire raw snapshot.
+        for r in self.rows("market_data",{"select":"stock_id,evidence:data->market_evidence"},order="stock_id.asc"):
+            if r["stock_id"] in ids and r.get("evidence"):out[r["stock_id"]]=r["evidence"]
+        return out
+    def _write_partition_object(self,value,path,count):
+        from .market_archive import pack
+        m,blob=pack(value,path,count)
+        self.api.capacity(len(blob))
+        target=quote(BUCKET+"/"+m["object_path"],safe="/")
+        code,_=self.api.call("/storage/v1/object/"+target,"POST",blob,{"Content-Type":"application/gzip","x-upsert":"false"})
+        if code not in (200,201,400,409):raise RuntimeError("partition upload failed")
+        if self._read_object(m,force_remote=True)!=value:raise RuntimeError("partition readback mismatch")
+        return m
+    def _remove_partition_object(self,path):
+        code,_=self.api.call("/storage/v1/object/"+quote(BUCKET+"/"+path,safe="/"),"DELETE")
+        if code not in (200,204,404):raise RuntimeError("superseded partition cleanup failed")
+    def collect_partitioned_market(self,stock,day,pull,*,force_full=False,expected_session=None,sessions=None):
+        from .market_archive import is_partitioned,validate_root,build,incremental,root_count,evidence,pack
+        from .incremental import active_rows,delta
+        sid=stock["id"];key="market/"+sid;old=self.manifest(key)
+        if not self.partitioned_market_enabled and not is_partitioned(old):return None
+        root_old=validate_root(self._read_object(old),old) if is_partitioned(old) else None
+        path="v3/"+key
+        candidate=None
+        if root_old and not force_full:
+            incoming=pull(False)
+            candidate=incremental(root_old,incoming,day)
+        if candidate is not None:
+            root,new=candidate
+        else:
+            old_rows=self.download(old) if old else []
+            incoming=pull(True)
+            changes=delta("yahoo_daily",incoming,old_rows)
+            root=build(active_rows("yahoo_daily",old_rows+changes,day),day,
+                lambda rows:self._write_partition_object(rows,path+"/cold",len(rows)))
+            new=len(changes)
+        validate_root(root)
+        m,_=pack(root,path+"/root",root_count(root))
+        if not old or old["payload_sha256"]!=m["payload_sha256"]:
+            m=self._write_partition_object(root,path+"/root",root_count(root))
+            m.update(state_key=key,stock_id=sid)
+            self.upsert("raw_storage_manifest","state_key",[m])
+            actual=self.manifest(key)
+            if not actual or any(actual[k]!=v for k,v in m.items()):raise RuntimeError("partition manifest readback mismatch")
+            if old and old["object_path"]!=m["object_path"]:self._remove_partition_object(old["object_path"])
+            if root_old and root_old["cold"] and root_old["cold"]!=root["cold"]:
+                self._remove_partition_object(root_old["cold"]["object_path"])
+        recent=latest_rows("yahoo_daily",[x for _,x in root["hot"]])
+        if recent:
+            latest=max(recent.values(),key=lambda x:x["price_date"])
+            proof=evidence(root,sessions,m["payload_sha256"]) if sessions else None
+            snapshot=dict(latest)
+            if proof is not None:snapshot["market_evidence"]=proof
+            self.upsert("market_data","stock_id",[dict(stock_id=sid,price_date=latest["price_date"],close=latest["close"],data=snapshot)])
+        return dict(new=new,last=incoming[-1]["price_date"],expected_session=expected_session)
     def archive(self,key,rows):
         sid=key.split("/",1)[1];old=self.manifest(key)
+        from .market_archive import is_partitioned
+        if is_partitioned(old):raise RuntimeError("partitioned archive requires partitioned collector")
         raw=canonical(rows);sha=hashlib.sha256(raw).hexdigest()
         blob=gzip.compress(raw,mtime=0)
         if old and old["payload_sha256"]==sha:

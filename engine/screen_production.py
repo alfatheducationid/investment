@@ -15,7 +15,7 @@ from .change_detection import code_identity,manifest_map,manifest_identity,resea
 MODEL="screen-provisional-v1"
 METRICS_VERSION="annual-usd-adjusted-atr-v2"
 
-def read_metrics(s,stock,manifests,prior=None,sessions=None):
+def read_metrics(s,stock,manifests,prior=None,sessions=None,market_evidence=None):
     sid=stock["id"]; prior=prior or {}
     row=dict(stock_id=sid,ticker=stock["ticker"],sic=str(stock.get("sic") or ""),
              sector=stock.get("sector"),profile=profile(stock),data_errors={},
@@ -29,6 +29,12 @@ def read_metrics(s,stock,manifests,prior=None,sessions=None):
             row["recent_gap_count"]=None
             row["recent_check_session"]=sessions[-1] if sessions else None
         if not m:continue
+        if kind=="market" and sessions and market_evidence:
+            from .market_archive import compact_screen
+            compact=compact_screen(market_evidence,m,sessions)
+            if compact is not None:
+                row[field],row["recent_gap_count"]=compact
+                continue
         if (prior.get("metrics_version")==METRICS_VERSION and
             prior.get("source_hashes",{}).get(kind)==sha and not prior.get("data_errors",{}).get(kind)
             and isinstance(prior.get(field),dict)
@@ -147,9 +153,10 @@ def run(s,day):
         return skip_result("screen",oldjob,ranked=oldjob.get("ranked"),market_session=cal["expected_session"])
     prior={r["stock_id"]:r for r in s.get("screening/latest",[])}
     rows=[]
+    market_evidence=s.market_evidence_map(manifests) if hasattr(s,"market_evidence_map") else {}
     # Limited concurrent archive reads, no source refetch, no API write from workers.
     with ThreadPoolExecutor(max_workers=6) as pool:
-        for n,r in enumerate(pool.map(lambda st:read_metrics(s,st,manifests,prior.get(st["id"]),cal["sessions"]),stocks.values()),1):
+        for n,r in enumerate(pool.map(lambda st:read_metrics(s,st,manifests,prior.get(st["id"]),cal["sessions"],market_evidence.get(st["id"])),stocks.values()),1):
             rows.append(r)
             if n%1000==0:print(json.dumps(dict(stage="progress",attempted=n,eligible=len(stocks))),flush=True)
     if len(rows)!=len(stocks) or {r["stock_id"] for r in rows}!=set(stocks):raise RuntimeError("screen coverage mismatch")

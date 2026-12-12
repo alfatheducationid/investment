@@ -62,18 +62,21 @@ def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=No
         if "next_time_recheck" not in a:a["input_read_error"]=True
     return a
 
-def assess_independent(s,sid,stock,screen,benchmark,day,cal,macro,issuer_count,config,articles,manifests):
+def assess_independent(s,sid,stock,screen,benchmark,day,cal,macro,issuer_count,config,articles,manifests,market_evidence=None,financial_evidence=None):
     # One archive read per type. A failed financial read cannot block
     # technical analysis; a failed market read cannot erase fundamental inputs.
     source_errors={}
     source={}
+    from .market_archive import compatible
+    compact=compatible(market_evidence,manifests.get("market/"+sid),cal["sessions"]) and not config.get("deep_research")
     for kind in ("market","financial"):
         m=manifests.get(kind+"/"+sid)
-        try:source[kind]=s.download(m) if m else []
+        try:
+            source[kind]=market_evidence["market_sample"] if kind=="market" and compact else s.download(m) if m else []
         except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError) as e:
             source[kind]=[];source_errors[kind]=str(e)[:160]
     try:
-        tech=assess_levels(source["market"],cal["sessions"])
+        tech=dict(market_evidence["levels"]) if compact else assess_levels(source["market"],cal["sessions"])
         if "market" in source_errors:tech.update(status="READ_ERROR",reason=source_errors["market"])
     except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError,ZeroDivisionError) as e:
         tech=dict(version=TECH_VERSION,status="UNRESOLVED",reason=str(e)[:200],decision_ready=False)
@@ -132,9 +135,10 @@ def run(s,day):
     # Prioritize holdings/watchlist and ranked names, but never cut the cohort.
     ordered=sorted(ids,key=lambda sid:(0 if sid in holdings else 1 if sid in watch else 2 if sid in ranked else 3,sid))
     output=[]
+    market_evidence=s.market_evidence_map(manifests) if hasattr(s,"market_evidence_map") else {}
     def work(sid):
         st=stocks.get(sid,{})
-        r=assess_independent(s,sid,st,by_id.get(sid,{}),benchmark,day,cal,macro,counts.get(st.get("cik"),0),configs.get(sid,{}) or {},news[sid],manifests)
+        r=assess_independent(s,sid,st,by_id.get(sid,{}),benchmark,day,cal,macro,counts.get(st.get("cik"),0),configs.get(sid,{}) or {},news[sid],manifests,market_evidence.get(sid))
         if sid in filing_refs:r["research_sources"]=filing_refs[sid]
         return r
     with ThreadPoolExecutor(max_workers=6) as pool:

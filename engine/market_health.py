@@ -84,7 +84,11 @@ def read_one(s,stock,manifests,cal,old,previous_sessions=None):
         if previous_sessions==cal["sessions"]:return old
         rolled=roll_audit(stock,old,previous_sessions,cal["sessions"],sha)
         if rolled is not None:return rolled
-    try:return inspect(stock,s.download(m) if m else [],cal["sessions"],sha)
+    try:
+        if m and hasattr(s,"market_audit"):
+            compact=s.market_audit(m,stock,cal["sessions"])
+            if compact is not None:return compact
+        return inspect(stock,s.download(m) if m else [],cal["sessions"],sha)
     except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError):
         return dict(id=stock["id"],ticker=stock["ticker"],exchange=stock.get("exchange"),hash=sha,freshness="READ_ERROR",history="UNVERIFIED",first=None,last=None,close=None,expected=None,available=None,missing=None,internal=None,trailing=None,invalid=None,gap_dates=[],invalid_dates=[],recent_missing=None,leading_verified=False)
 def load_details(s,summary):
@@ -200,7 +204,7 @@ def run_batch(s,stocks,day,*,limit=1000,budget=5*3600,workers=4):
     def repair_one(r):
         sid=r["id"]
         try:
-            result=pipeline.market(s,stocks[sid],cutoff,force_full=r["freshness"] in ("MISSING","READ_ERROR") or r["history"]=="GAPS",expected_session=session)
+            result=pipeline.market(s,stocks[sid],cutoff,force_full=r["freshness"] in ("MISSING","READ_ERROR") or r["history"]=="GAPS",expected_session=session,sessions=cal["sessions"])
             result=dict(result,status="OK" if result["last"]==session else "FAILED")
             if result["status"]!="OK":result["reason"]="latest session unavailable from provider"
         except (ValueError,RuntimeError,KeyError,TypeError,OSError,EOFError) as e:result=dict(status="FAILED",reason=str(e)[:160])
