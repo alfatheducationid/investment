@@ -209,15 +209,26 @@ def build_extended(stock,profile,facts,market,benchmark,day,*,macro=MACRO,issuer
     raise ValueError("; ".join(errors) or "no defensible model")
 
 def returns(config,price,expected_session,price_date):
-    # Probabilities require evidence; no equal-weight default or historical
-    # min/median/max treated as calibrated probabilities. Exit targets are
-    # distinct from present intrinsic values.
+    # A scenario return range is useful without calibrated probabilities.
+    # Exit prices are distinct from present intrinsic values; distributions
+    # are cumulative cash retained, not assumed reinvested.
     q=config.get("return_assumptions") or {}
-    result=dict(scenario_probabilities=None,expected_return=None,expected_annualized_return=None,return_status="UNRESOLVED",return_reason="issuer-specific scenario probabilities and dated forward exit prices not evidenced")
-    if not q.get("verified") or not q.get("sources") or not q.get("probability_basis"):return result
-    p=q.get("probabilities",{});targets=q.get("exit_prices",{});div=q.get("cash_distributions",{});years=q.get("horizon_years")
-    if not number(years) or years<=0 or years>10 or not all(number(p.get(k)) and 0<=p[k]<=1 and number(targets.get(k)) and targets[k]>=0 and number(div.get(k)) and div[k]>=0 for k in LABELS) or abs(sum(p.values())-1)>1e-8:raise ValueError("invalid scenario return inputs")
+    result=dict(scenario_probabilities=None,expected_return=None,expected_annualized_return=None,return_status="UNRESOLVED",return_reason="issuer-specific dated forward exit prices and distributions not evidenced")
+    if not q.get("verified") or not q.get("sources"):return result
+    targets=q.get("exit_prices",{});div=q.get("cash_distributions",{});years=q.get("horizon_years")
+    if not number(years) or years<=0 or years>10 or not all(number(targets.get(k)) and targets[k]>=0 and number(div.get(k)) and div[k]>=0 for k in LABELS):raise ValueError("invalid scenario return inputs")
     if not expected_session or price_date!=expected_session or not number(price) or price<=0:return dict(result,return_reason="price not fresh")
     r={k:(targets[k]+div[k])/price-1 for k in LABELS}
+    annualized={k:(1+r[k])**(1/years)-1 for k in LABELS}
+    result.update(scenario_returns=r,scenario_annualized_returns=annualized,
+        annualized_return_range=[min(annualized.values()),max(annualized.values())],
+        exit_prices=targets,cash_distributions=div,horizon_years=years,
+        return_status="PROVISIONAL_SCENARIO_RANGE",return_sources=q["sources"],
+        return_reason="scenario probabilities not evidenced; range only")
+    p=q.get("probabilities")
+    if not p or not q.get("probability_basis"):return result
+    if not all(number(p.get(k)) and 0<=p[k]<=1 for k in LABELS) or abs(sum(p.values())-1)>1e-8:raise ValueError("invalid scenario probabilities")
     expected=sum(p[k]*r[k] for k in LABELS)
-    return dict(scenario_probabilities=p,expected_return=expected,expected_annualized_return=(1+expected)**(1/years)-1,scenario_returns=r,exit_prices=targets,cash_distributions=div,horizon_years=years,return_status="PROVISIONAL_EVIDENCE_INPUT",return_sources=q["sources"],probability_basis=q["probability_basis"],return_reason=None)
+    return dict(result,scenario_probabilities=p,expected_return=expected,
+        expected_annualized_return=(1+expected)**(1/years)-1,
+        return_status="PROVISIONAL_EVIDENCE_INPUT",probability_basis=q["probability_basis"],return_reason=None)

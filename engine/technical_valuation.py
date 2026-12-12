@@ -6,21 +6,32 @@ from .incremental import latest_rows
 from .market_health import valid
 from .analytics import technical
 
-VERSION="technical-levels-v1-provisional"
+VERSION="technical-levels-v2-provisional"
+MAX_LAG_SESSIONS=2
 
 def assess_levels(rows,sessions):
     session=sessions[-1]
     bars={k[0]:v for k,v in latest_rows("yahoo_daily",rows).items() if k[0]<=session}
     result=dict(version=VERSION,status="MISSING",expected_session=session,price=None,price_date=None,
         support=None,resistance=None,entry_reference=None,profit_target=None,invalidation=None,
+        price_lag_sessions=None,price_freshness="MISSING",current_entry_usable=False,
         risk_reward=None,trend="INSUFFICIENT_DATA",momentum="INSUFFICIENT_DATA",decision_ready=False,
         setup_rules_approved=False,method="prior_60_session_observed_pivots_2_each_side",
         note="Observed price structure, not intrinsic value or expected future price.")
     if not bars:return result
     last=bars[max(bars)]
     result.update(price=last.get("close"),price_date=last["price_date"])
-    if last["price_date"]!=session:
-        return dict(result,status="STALE_PRICE",reason="latest completed session unavailable")
+    # Freshness is measured in completed exchange sessions, not calendar days.
+    # A tolerated lag supports dated research, never a current executable entry.
+    if last["price_date"] not in sessions:
+        return dict(result,status="INVALID_PRICE",reason="bar date is not an exchange session")
+    lag=len(sessions)-1-sessions.index(last["price_date"])
+    result.update(price_lag_sessions=lag,price_freshness="FRESH" if lag==0 else "TOLERATED_LAG" if lag<=MAX_LAG_SESSIONS else "STALE")
+    if lag>MAX_LAG_SESSIONS:
+        return dict(result,status="STALE_PRICE",reason="price more than two completed sessions behind")
+    sessions=sessions[:len(sessions)-lag] if lag else sessions
+    result["level_as_of"]=last["price_date"]
+    if lag:result["note"]="Dated observed price structure; refresh latest quote before any entry assessment."
     if not valid(last):return dict(result,status="INVALID_PRICE")
     # Use validated contiguous sessions only, adjusted OHLC rescaled to the
     # current listed-share price basis. No missing bars or synthetic levels.

@@ -25,6 +25,16 @@ class Extended(unittest.TestCase):
         q={"return_assumptions":{"verified":True,"sources":["fixture"],"probability_basis":"fixture only","probabilities":{"bear":.2,"base":.5,"bull":.3},"exit_prices":{"bear":8,"base":12,"bull":16},"cash_distributions":{"bear":0,"base":0,"bull":0},"horizon_years":2}}
         self.assertAlmostEqual(returns(q,10,"2026-12-08","2026-12-08")["expected_return"],.24)
         self.assertIsNone(returns(q,10,"2026-12-09","2026-12-08")["expected_return"])
+    def test_scenario_range_without_probabilities(self):
+        q={"return_assumptions":{"verified":True,"sources":["fixture"],"exit_prices":{"bear":8,"base":12,"bull":16},"cash_distributions":{"bear":1,"base":1,"bull":1},"horizon_years":2}}
+        r=returns(q,10,"2026-12-08","2026-12-08")
+        self.assertEqual(r["return_status"],"PROVISIONAL_SCENARIO_RANGE")
+        self.assertIsNone(r["scenario_probabilities"])
+        self.assertIsNone(r["expected_return"])
+        self.assertAlmostEqual(r["scenario_annualized_returns"]["base"],1.3**.5-1)
+        self.assertAlmostEqual(r["annualized_return_range"][0],.9**.5-1)
+        self.assertIsNone(returns(q,10,"2026-12-09","2026-12-08")["expected_return"])
+        self.assertNotIn("scenario_returns",returns(q,10,"2026-12-09","2026-12-08"))
     def test_share_guard(self):
         with self.assertRaisesRegex(ValueError,"share/ADS"):
             bridge(dict(self.fixture.stock,id="ADR"),[],DAY,2,{})
