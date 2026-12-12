@@ -19,7 +19,18 @@ def parse_feed(xml,day):
         except (ValueError,TypeError,AttributeError):continue
     return out
 def collect_news(s,r,day):
-    k="news/"+r["id"];old=s.get(k,[])
+    k="news/"+r["id"]
+    if hasattr(s,"news_ids"):
+        # The production database already retains old rows and expires
+        # 90-day history. Only IDs are needed for exact new/retained counts.
+        known=set(s.news_ids(r["id"],day))
+        url="https://feeds.finance.yahoo.com/rss/2.0/headline?"+urlencode(dict(s=r["ticker"].replace(".","-"),region="US",lang="en-US"))
+        try:rows=parse_feed(fetch(url,"Investment research",json_body=False,interval=1),day)
+        except ET.ParseError as e:raise ValueError("invalid RSS response") from e
+        incoming={x["id"]:x for x in rows}
+        if incoming:s.put(k,sorted(incoming.values(),key=lambda x:x["published"]))
+        return dict(new=len(set(incoming)-known),retained=len(known|set(incoming)),coverage="available RSS only")
+    old=s.get(k,[])
     url="https://feeds.finance.yahoo.com/rss/2.0/headline?"+urlencode(dict(s=r["ticker"].replace(".","-"),region="US",lang="en-US"))
     old=[x for x in old if x["published"][:10]>=(day-timedelta(days=89)).isoformat()]
     s.put(k,old)

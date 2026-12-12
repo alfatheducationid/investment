@@ -323,6 +323,8 @@ class SupabaseState:
             if not hasattr(self,"_published"):self._published={}
             self._published[table]=(cycle,len(rows));return
         raise ValueError("state key outside write scope")
+    def news_ids(self,sid,day):
+        return [r["article_id"] for r in self.rows("news",{"stock_id":"eq."+sid,"select":"article_id","published_at":"gte."+(day-timedelta(days=89)).isoformat()+"T00:00:00Z"},order="article_id.asc")]
     def expire_news(self,day):
         self.rest("news",{"published_at":"lt."+(day-timedelta(days=89)).isoformat()+"T00:00:00Z"},"DELETE")
 def main():

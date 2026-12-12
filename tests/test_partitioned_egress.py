@@ -106,7 +106,10 @@ class PartitionTests(unittest.TestCase):
         def pull(full):calls.append(full);return rows
         s.collect_partitioned_market(ST,DAY,pull,expected_session=ss[-1],sessions=ss)
         self.assertEqual(calls,[True])
-        m=s.manifest("market/a");self.assertEqual(s.download(m),rows)
+        # Legacy collector also stores delta's canonical ordering, not raw
+        # provider chronological ordering. Compare against that exact sequence.
+        legacy=active_rows("yahoo_daily",delta("yahoo_daily",rows,[]),DAY)
+        m=s.manifest("market/a");self.assertEqual(s.download(m),legacy)
         cold=s._read_object(m)["cold"]["object_path"]
         fresh=s.restart();api.reads.clear();api.writes.clear();calls.clear()
         new=dict(rows[-1],price_date="2026-12-14")
@@ -117,7 +120,7 @@ class PartitionTests(unittest.TestCase):
         self.assertNotIn(cold,api.reads);self.assertNotIn(cold,api.writes)
         self.assertEqual(len(api.reads),2) # old hot root, verified new root
         m2=fresh.manifest("market/a")
-        expected=active_rows("yahoo_daily",rows+delta("yahoo_daily",[new],rows),day)
+        expected=active_rows("yahoo_daily",legacy+delta("yahoo_daily",[new],legacy),day)
         self.assertEqual(fresh.market_audit(m2,ST,ss2),inspect(ST,expected,ss2,m2["payload_sha256"]))
         self.assertEqual(fresh.download(m2),expected)
         self.assertIn("market_evidence",fresh.snapshots["a"]["data"])
@@ -171,3 +174,15 @@ class PartitionTests(unittest.TestCase):
         r=batch(s,"collect-news",DAY,lambda *a:{},stocks)
         self.assertEqual(r["processed"],1000);self.assertEqual(r["pending"],0)
         self.assertLessEqual(s.writes,12)
+
+    def test_news_only_upserts_incoming(self):
+        from engine.news import collect_news
+        class S:
+            def __init__(self):self.w=[]
+            def news_ids(self,*a):return ["old"]
+            def put(self,k,v):self.w.append((k,v))
+            def get(self,*a):raise AssertionError("must not download prior articles")
+        s=S()
+        xml='<rss><channel><item><title>Fixture</title><link>https://example.com/new</link><pubDate>Fri, 11 Dec 2026 00:00:00 GMT</pubDate></item></channel></rss>'
+        with patch("engine.news.fetch",return_value=xml):r=collect_news(s,ST,DAY)
+        self.assertEqual(r["new"],1);self.assertEqual(r["retained"],2);self.assertEqual(len(s.w),1);self.assertEqual(len(s.w[0][1]),1)
