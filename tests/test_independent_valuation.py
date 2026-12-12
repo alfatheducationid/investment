@@ -51,7 +51,7 @@ class Independent(unittest.TestCase):
         s=S()
         def fake(s,sid,*args):
             return dict(stock_id=sid,status="UNRESOLVED",intrinsic_value=None,technical_status="PROVISIONAL_LEVELS")
-        with patch("engine.analyze_production.calendar",return_value={"sessions":sessions,"expected_session":sessions[-1]}),patch("engine.analyze_production.yahoo_chart",side_effect=RuntimeError("unavailable")),patch("engine.analyze_production.assess_independent",side_effect=fake):
+        with patch("engine.analyze_production.load_macro",return_value={}),patch("engine.analyze_production.calendar",return_value={"sessions":sessions,"expected_session":sessions[-1]}),patch("engine.analyze_production.yahoo_chart",side_effect=RuntimeError("unavailable")),patch("engine.analyze_production.assess_independent",side_effect=fake):
             r=run(s,date.fromisoformat(sessions[-1]))
         self.assertEqual(r["fundamental_attempted"],2)
         self.assertEqual(r["technical_attempted"],2)

@@ -181,6 +181,8 @@ def specialist(out,profile,config,day):
 def build_extended(stock,profile,facts,market,benchmark,day,*,macro=MACRO,issuer_listings=1,config=None):
     config=config or {}
     if not facts or not market:raise ValueError("missing financial or market history")
+    from .valuation_quality import share_unit_guard
+    share_unit_guard(facts)
     if profile not in ("general","growth","cyclical","bank","insurance","brokerage","reit","crypto"):raise ValueError("unresolved business model")
     stock2,facts2,sb,count=bridge(stock,facts,day,issuer_listings,config)
     errors=[]
