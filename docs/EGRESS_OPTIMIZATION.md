@@ -1,4 +1,4 @@
-# Egress stabilization — phase 1 (candidate)
+# Egress stabilization — phases 1 and 2 (candidate)
 Goal: eliminate duplicate transfer without altering the 5-year rolling source, 90-day news, universe, Master KB or valuation algorithms. No new tables/workflows. No trade operations.
 - Process-local, bounded 240 MB gzip cache by manifest path/hash/length/count. Always verify integrity on use; no credentials, user data or archive copied to GitHub cache. New object still read back before manifest commit.
 - Reuse audit only for unchanged manifest hash and compatible calendar, exact overlap, known raw bounds and no unexpected dates. Reclassify rolling windows without reconstructing prices. Fall back to full audit when proof absent, invalid or calendar changes.
@@ -12,10 +12,37 @@ When a session's existing retry policy has exhausted all attempts, skip repeated
 ## Budget feasibility and release gate
 Observed archive sizes: market 156,333,420 bytes; financial 43,876,119 bytes. With 22 sessions/month, two full-market downloads/session already transfer 6.879 GB, before any financial or database traffic. SCREEN plus ANALYZE full market reads and one financial read alone would transfer another 7.844 GB under that illustrative scenario. These are not billed cached/uncached predictions. Phase 1 passes functional tests but cannot establish a 5 GB uncached + 5 GB cached budget. Do not release on unit tests alone.
 
-## Phase 2 proposed target architecture (not production code)
+## Phase 2 target architecture (candidate implementation below)
 1. Separate the immutable cold market history from a short mutable hot tail. Use coarse yearly cold partitions plus one short hot partition or equivalent append journal, content-addressed, private; retain one logical manifest per ticker. Existing manifest adapter must continue to return exactly the complete verified rolling five-year archive on demand. Never publish a partial archive as complete. Do not duplicate cold history indefinitely; verify the replacement then retire the old object. Validate actual storage and DB limits before migration.
 2. COLLECT MARKET: fetch Yahoo incrementally daily, read/verify only changed hot data and small index, preserve all revisions. Full refresh only for initial population, splits/dividend adjustments, gaps or verified changes to historical data; explicitly handle source corrections and corporate actions. Periodic cold compaction/audit is budgeted, not a daily scan.
 3. Publish compact hash-keyed derived market evidence (latest valid price, technical metrics and recent gap proof, recent 252-session series or sufficient exact feature state, completed monthly adjusted closes for beta) using existing snapshot payloads. SCREEN and ANALYZE use verified evidence and only read full history for cases where the required model cannot be computed exactly from that evidence. For financials, use verified filing proof and source-hash keyed financial metrics/historical context; never invent unavailable deep valuation inputs. Preserve model/KB and independent technical/fundamental gates.
 4. Keep per-ticker content identities and model-version keys; use invalidation for date boundaries, macro/config/news changes, price revisions and source hash changes. Test equivalence to old algorithms and full universe coverage.
 5. Budget both cache classes separately. Target (decimal GB): uncached <=4 GB, cached <=4 GB, each with 1 GB reserve. Track actual response bytes by job and cache class where available; unclassified traffic conservatively counts against uncached estimate; compare with official billing usage, which also includes traffic outside these jobs. Throttle nonessential diagnostics first; if cap reached, retain checkpoints and visibly mark paused budget. Never mark paused or stale as current. 
 6. Acceptance gate: offline archive reconstruction equivalence, corruption detection, corporate action/revision and rolling-window tests; deterministic simulated monthly workload including storage and REST bytes; then a bounded live sample only when remaining quota is known. Do not run a full-universe live trial while over quota. No main merge of incomplete design.
+
+
+## Phase 2 candidate implementation — 12 Dec 2026
+Implemented in branch `egress-optimization-v1`; main and production Supabase were not modified.
+- v3 content-addressed root + immutable cold partition; ordinal-preserving full reader. Hot region holds the last 252 observed dates and at least 45 calendar days, including all revisions. New root verified physically before manifest commit; old cold data retired only after verified pointer swap. Monthly compaction enforces logical rolling five-year bounds; physical expired cold rows may remain until compaction. Corporate actions, changed overlapping adjusted prices, old-date corrections, missing evidence, and unsupported cases fall back to full reconciliation.
+- Hash/version/calendar-bound market evidence serves SCREEN technical metrics and ANALYZE technical levels and the no-deep-research lane. Financial context proof is bound to raw manifest hash, model source identity, profile/SIC and date boundaries. Issuer-specific deep research continues using full archives. Missing/expired proof falls back to full data, not a fabricated result.
+- Compact PostgREST projections, no-work checks before universe loading, eligible-only universe queries, ID-only news reads, and new-feed-only writes. Collection checkpoints now every 100 names and at end of each batch; a crash can replay up to 99 uncheckpointed names (idempotent data writes).
+- Stage response-byte meter distinguishes confirmed HIT vs conservative uncached; explicit billing-cycle baseline and per-stage reservations required before activating guard. It is not provider billing, does not capture all external traffic, and cannot guarantee zero overshoot by in-flight requests. Budget pause never reports current or triggers automatic continuation.
+- Optional candidate checkpoint RPC (docs/sql/egress_checkpoint_candidate.sql) verifies persisted JSONB and returns boolean. Not applied to live DB. `PARTITIONED_MARKET_ENABLED`, `CHECKPOINT_RPC_ENABLED`, and `EGRESS_BUDGET_ENABLED` are not enabled in production; migration/guard require isolated integration and explicit billing baseline.
+- Existing 7 workflows and 12 tables retained. The existing TEST workflow also runs on the candidate branch. No KB, transaction, or valuation method changes.
+
+### Verified offline results
+GitHub Actions run 48942636334, commit 3fa480f7a0c92a46a05676b36b388c13089602dd: **137/137 tests passed**. Includes actual storage-adapter fixture, legacy revision-order reconstruction, cold corruption, corporate action/adjustment fallback, rolling expiry, exact compact SCREEN/ANALYZE output equivalence, news writes, and budget pause. No production archives downloaded for testing. Real REST/RPC/storage permissions and recovery during concurrent production jobs still need an isolated bounded live test.
+
+Synthetic fixture: full archive 45,739 B; hot root 13,483 B; cold 40,396 B; SCREEN proof 601 B; ANALYZE market proof 5,543 B. The root is 70.52% smaller than the full archive for an ordinary read. The larger cold+root physical footprint is a tradeoff that needs live capacity verification.
+
+### Monthly scenario results (GB, decimal)
+| Scenario | Uncached | Cached | 4 GB operating cap |
+|---|---:|---:|---|
+| Optimistic steady state (64% old-object cache hits, REST wire ratio 0.35, repair 2%, financial fallback 5%, deep 3%) | 3.664 | 0.776 | Pass |
+| Migration month, same assumptions | 4.003 | 0.776 | Fail |
+| Conservative (REST uncompressed, repair 2%, financial fallback 20%, deep 5%) | 7.325 | 0.776 | Fail |
+| Stress (no hits, REST uncompressed, repair 10%, financial fallback 40%, deep 10%) | 9.071 | 0 | Fail |
+
+Inputs include aggregate observed production sizes and explicit estimates; see tests/test_egress_monthly_simulation.py. These are not provider billing predictions and do not guarantee per-stage cap feasibility. Database response projection is 5.192 GB uncompressed before archive transfer. The largest modeled components: financial rows 1.369 GB, eligible metadata 1.046 GB, compact analysis inputs 0.962 GB, news for ANALYZE 0.636 GB. The next design refinement should target these payloads and verify actual REST compression and billing accounting on a small isolated sample. Current billing-cycle usage is unavailable to the connector.
+
+**Release gate: HOLD.** All offline tests passed, but the conservative/migration scenarios did not meet the 4 GB uncached operating target and no isolated live integration was performed. Do not merge or deploy this candidate based solely on unit tests. Keep production unchanged until budget feasibility and isolated integration are demonstrated.
