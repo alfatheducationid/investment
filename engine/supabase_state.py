@@ -1,6 +1,8 @@
 """Persistent State adapter for the twelve-table schema. No trade write paths.
 Content-addressed rolling snapshots, verified before publishing the manifest."""
 import argparse,gzip,hashlib,json
+from collections import OrderedDict
+from threading import Lock
 from datetime import timedelta
 from urllib.parse import quote,urlencode
 from .object_storage import Storage,BUCKET
@@ -13,10 +15,16 @@ from . import pipeline
 
 TABLES={"stocks","market_data","financials","news","screening","valuations","portfolio","watchlist","jobs","raw_storage_manifest"}
 WRITE=TABLES-{"portfolio","watchlist"}
+ARCHIVE_CACHE_BYTES=240_000_000
 class SupabaseState:
     def __init__(self,stage="pilot",api=None):
         self.api=api or Storage()
         self.stage=stage
+        self._archive_cache=OrderedDict()
+        self._archive_cache_bytes=0
+        self._archive_cache_lock=Lock()
+        self.archive_egress_bytes=0
+        self.archive_cache_hits=0
         self.api.capacity();self.api.bucket()
     def rest(self,table,params=None,method="GET",body=None):
         if table not in TABLES or (method!="GET" and table not in WRITE):raise ValueError("table outside engine scope")
@@ -46,8 +54,11 @@ class SupabaseState:
         row=self.one("jobs",{"job_name":"eq."+key})
         return row["checkpoint"] if row else default
     def save_job(self,key,val):
-        self.upsert("jobs","job_name",[dict(job_name=key,checkpoint=val)])
-        if self.job(key)!=val:raise RuntimeError("checkpoint readback mismatch")
+        # Returning the persisted checkpoint is already a write readback.
+        # Retain exact equality check; avoid a second full GET.
+        result=self.rest("jobs",{"on_conflict":"job_name","select":"job_name,checkpoint"},"POST",[dict(job_name=key,checkpoint=val)])
+        if len(result)!=1 or result[0].get("job_name")!=key or result[0].get("checkpoint")!=val:
+            raise RuntimeError("checkpoint readback mismatch")
     def stock(self,r):
         return dict(id=r["id"],ticker=r["ticker"],exchange=r.get("exchange") or "UNKNOWN",cik=r.get("cik"),company_name=r.get("company_name"),status=r["status"],asset_type=r.get("asset_type","stock"),currency=r.get("currency","USD"),metadata=r)
     def publish_universe(self,rows):
@@ -62,13 +73,32 @@ class SupabaseState:
     def manifest(self,key):
         return self.one("raw_storage_manifest",{"state_key":"eq."+key})
     def download(self,m):
-        path=quote(BUCKET+"/"+m["object_path"],safe="/")
-        code,blob=self.api.call("/storage/v1/object/authenticated/"+path)
-        if code!=200:raise RuntimeError("private object unavailable")
+        identity=(m["object_path"],m["payload_sha256"],m["compressed_bytes"],m["record_count"])
+        with self._archive_cache_lock:
+            blob=self._archive_cache.get(identity)
+            if blob is not None:
+                self._archive_cache.move_to_end(identity)
+                self.archive_cache_hits+=1
+        downloaded=blob is None
+        if downloaded:
+            path=quote(BUCKET+"/"+m["object_path"],safe="/")
+            code,blob=self.api.call("/storage/v1/object/authenticated/"+path)
+            with self._archive_cache_lock:self.archive_egress_bytes+=len(blob)
+            if code!=200:raise RuntimeError("private object unavailable")
         raw=gzip.decompress(blob)
         if len(blob)!=m["compressed_bytes"] or hashlib.sha256(raw).hexdigest()!=m["payload_sha256"]:raise RuntimeError("object hash mismatch")
         rows=json.loads(raw)
         if len(rows)!=m["record_count"]:raise RuntimeError("object row count mismatch")
+        # Store only verified compressed bytes; each caller receives a new
+        # decoded object, so mutation cannot poison later readers.
+        if downloaded and len(blob)<=ARCHIVE_CACHE_BYTES:
+            with self._archive_cache_lock:
+                if identity not in self._archive_cache:
+                    self._archive_cache[identity]=blob
+                    self._archive_cache_bytes+=len(blob)
+                while self._archive_cache_bytes>ARCHIVE_CACHE_BYTES:
+                    _,removed=self._archive_cache.popitem(last=False)
+                    self._archive_cache_bytes-=len(removed)
         return rows
     def archive(self,key,rows):
         sid=key.split("/",1)[1];old=self.manifest(key)
