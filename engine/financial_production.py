@@ -1,12 +1,14 @@
 """Two-phase financial collection: SEC filing check, then selective source refresh.
 One existing collector/checkpoint; no additional database tables or workflows."""
 import json,time
+from functools import lru_cache
 from datetime import datetime,timezone,date
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from . import pipeline
 from .financial import FACT_SCHEMA_VERSION
-from .financial_health import audit,retryable
+from .financial_health import audit,retryable,reports,ANNUAL
+from .analytics import profile,PROFILES
 from .analytics import fundamentals
 from .filing_evidence import references
 VERSION="financial-two-phase-v1"
@@ -34,6 +36,25 @@ def needs_refresh(row,health,ids,facts,day):
     if same and not any(x in reasons for x in ("MISSING_ARCHIVE","OUTDATED_FACT_SCHEMA","NEW_SEC_FILING")):reasons=[]
     return reasons,key
 
+@lru_cache(maxsize=1)
+def proof_code():
+    from .change_detection import code_identity
+    return code_identity("financial_production.py","financial_health.py","analytics.py","normalization.py","financial.py","incremental.py")
+def reusable_health(row,manifest,stock,sub,ids,day):
+    data=(row or {}).get("data") or {}
+    old=data.get("health") or {}
+    proof=old.get("archive_proof") or {}
+    if not manifest or not manifest.get("payload_sha256") or proof.get("hash")!=manifest["payload_sha256"]:return None
+    if data.get("fact_schema_version")!=FACT_SCHEMA_VERSION or proof.get("version")!=1 or proof.get("code")!=proof_code():return None
+    if set(ids)-set((row or {}).get("filing_ids") or []):return None
+    if old.get("filing_status")!="LATEST" or not proof.get("annual_matched") or old.get("refresh_needed"):return None
+    if not proof.get("audited_day") or day.isoformat()<proof["audited_day"] or proof.get("max_filed","9999")>proof["audited_day"]:return None
+    if proof.get("stock_context")!=pipeline.digest([profile(stock),stock.get("issuer_evidence",{})]):return None
+    rr=reports(sub,day);latest=rr[-1] if rr else None
+    annual=next((x for x in reversed(rr) if x["form"] in ANNUAL),None)
+    if latest!=old.get("latest_filing") or annual!=old.get("latest_annual"):return None
+    if old.get("required_metrics")!=list(PROFILES.get(profile(stock),{})) or not isinstance(data.get("annual_metrics"),dict):return None
+    return dict(old,checked_at=datetime.now(timezone.utc).isoformat())
 def check_one(s,stock,day):
     sid=stock["id"]
     cik=stock.get("cik")
@@ -41,8 +62,20 @@ def check_one(s,stock,day):
     row=s.one("financials",{"stock_id":"eq."+sid})
     sub=pipeline.submissions(cik)
     ids=pipeline.filing_ids(sub)
-    facts=s.get("financial/"+sid,[]) or []
+    manifest=s.manifest("financial/"+sid) if hasattr(s,"manifest") else None
+    cached=reusable_health(row,manifest,stock,sub,ids,day)
+    if cached is not None:
+        if sub.get("cik") is not None:cached["research_sources"]=references(sub,day)
+        s.save_financial_health(sid,cached)
+        return dict(status="CHECKED",filing_status=cached["filing_status"],annual_status=cached["annual_status"],metric_status=cached["metric_status"],refresh_reasons=[],refresh_key=pipeline.digest([FACT_SCHEMA_VERSION,sorted(ids),cached.get("latest_filing"),cached.get("latest_annual")]))
+    facts=s.download(manifest) if manifest and hasattr(s,"download") else s.get("financial/"+sid,[]) or []
     health=audit(stock,sub,facts,day)
+    annual=health.get("latest_annual")
+    if manifest and facts and s.manifest("financial/"+sid)==manifest:
+        health["archive_proof"]=dict(version=1,code=proof_code(),hash=manifest["payload_sha256"],audited_day=day.isoformat(),
+            max_filed=max((x.get("filed") or "" for x in facts),default=""),
+            annual_matched=bool(annual and any(x.get("accession")==annual["accession"] and x.get("end")==annual["period"] for x in facts)),
+            stock_context=pipeline.digest([profile(stock),stock.get("issuer_evidence",{})]))
     # Source links are taken from the submissions response already fetched.
     # No additional per-name requests or assertion of reviewed guidance.
     if sub.get("cik") is not None:health["research_sources"]=references(sub,day)
