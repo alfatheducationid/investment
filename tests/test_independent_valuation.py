@@ -26,7 +26,7 @@ class Independent(unittest.TestCase):
         with patch("engine.analyze_production.assess",return_value={"stock_id":"a","status":"PROVISIONAL","intrinsic_value":120}) as f:
             class S:
                 def download(self,m):return rows[:-1]
-            r=assess_independent(S(),"a",{"id":"a"},{},[],date.fromisoformat(sessions[-1]),{"sessions":sessions,"expected_session":sessions[-1]},MACRO,1,{},[],{"market/a":{}})
+            r=assess_independent(S(),"a",{"id":"a"},{},[],date.fromisoformat(sessions[-1]),{"sessions":sessions,"expected_session":sessions[-1]},MACRO,1,{},[],{"market/a":{"payload_sha256":"m"}})
         self.assertEqual(r["fundamental_status"],"PROVISIONAL")
         self.assertEqual(r["technical_status"],"STALE_PRICE")
         f.assert_called_once()
