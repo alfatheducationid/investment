@@ -10,6 +10,8 @@ from .auto_valuation import MACRO
 from .macro_inputs import load as load_macro
 from .deep_valuation import model as deep_model,historical_context,VERSION as DEEP_VERSION
 from .valuation_quality import share_unit_guard
+from .issuer_research import collect as collect_research,VERSION as RESEARCH_VERSION
+from .assumption_generation import generate as generate_assumptions,VERSION as ASSUMPTION_VERSION
 from .valuation_extended import build_extended,returns,VERSION
 from .valuation import margin_of_safety
 from .supabase_state import SupabaseState
@@ -46,12 +48,14 @@ def assess(s,sid,stock,screen,benchmark,day,session,macro,issuer_count,config=No
         a["financial_context"]=historical_context(stock,a["profile"],facts,day)
         a["unit_quality"]=share_unit_guard(facts)
         if not cfg.get("deep_research"):
+            r=cfg.get("_auto_research") or {}
             a["research_status"]="FORWARD_EVIDENCE_REQUIRED"
-            raise ValueError("issuer-specific material business drivers and sourced forward assumptions required")
+            cfg=dict(cfg,deep_research=generate_assumptions(stock,a["profile"],facts,market,day,issuer_count,cfg,r,macro))
+            a["research_status"]="AUTO_ASSUMPTIONS_GENERATED"
         if not macro:raise ValueError("verified current macro snapshot unavailable")
         m=deep_model(stock,a["profile"],facts,market,benchmark,day,macro,issuer_count,cfg,cfg.get("_industry_context"))
         values=m["scenarios"]
-        a.update(status="PROVISIONAL",research_status="EVIDENCE_MODEL_BUILT",method=m["method"],scenarios=values,intrinsic_value=values["base"],model_inputs=m,sources=m["sources"],valuation_as_of=m.get("period_end"),valuation_input_status="evidence_based_material_driver_model")
+        a.update(status="PROVISIONAL",research_status="AUTO_EVIDENCE_MODEL_BUILT" if cfg["deep_research"].get("origin")==ASSUMPTION_VERSION else "EVIDENCE_MODEL_BUILT",method=m["method"],scenarios=values,intrinsic_value=values["base"],model_inputs=m,sources=m["sources"],valuation_as_of=m.get("period_end"),valuation_input_status="evidence_based_material_driver_model")
         if a["price_fresh"] and a["price"] and a["price"]>0:
             a["margin_of_safety"]=margin_of_safety(values["base"],a["price"])
             a["intrinsic_value_upside"]=values["base"]/a["price"]-1
@@ -118,6 +122,13 @@ def run(s,day):
     news,configs=news_and_configs(s,ids,day)
     filing_refs={r["stock_id"]:r.get("research_sources") for r in s.rows("financials",{"select":"stock_id,research_sources:data->health->research_sources"},order="stock_id.asc") if r["stock_id"] in ids and r.get("research_sources")}
     configs={sid:dict(cfg,_industry_context=industry.get(str(stocks.get(sid,{}).get("sic") or ""),{})) for sid,cfg in configs.items()}
+    # Reuse exact primary filing evidence from the latest published snapshot.
+    prior_research={}
+    if previous.get("cycle"):
+        prior_research={r["stock_id"]:r["auto_research"] for r in s.rows("valuations",{"cycle":"eq."+previous["cycle"],"select":"stock_id,auto_research:data->auto_research"},order="stock_id.asc") if r.get("auto_research")}
+    research_by_cik={}
+    from threading import Lock
+    research_lock=Lock()
     try:
         raw,url=yahoo_chart("SPY",5);benchmark=normalize_chart(raw,"SPY",url)["rows"]
     except (ValueError,KeyError,TypeError,RuntimeError,OSError,EOFError):
@@ -125,17 +136,31 @@ def run(s,day):
     bench=[(x["price_date"],x.get("adjusted_close")) for x in benchmark if x["price_date"][:7]<day.isoformat()[:7]]
     rank_inputs=[(sid,{k:by_id.get(sid,{}).get(k) for k in ("profile","core_rank","tactical_rank")}) for sid in sorted(ids)]
     fingerprint=pipeline.digest([generation,session,day.isoformat()[:7],identity,rank_inputs,sorted(holdings),sorted(watch),
-        [(sid,stocks.get(sid,{}),counts.get(stocks.get(sid,{}).get("cik"),0)) for sid in sorted(ids)],news,configs,filing_refs,macro,bench,DEEP_VERSION,TECH_VERSION,SCOPE_VERSION,
-        code_identity("analyze_production.py","technical_valuation.py","auto_valuation.py","valuation_extended.py","valuation.py","analytics.py","catalysts.py","change_detection.py","deep_valuation.py","valuation_quality.py","macro_inputs.py")])
-    if macro and benchmark and oldjob.get("scope_version")==SCOPE_VERSION and oldjob.get("attempted")==len(ids) and research_unchanged(oldjob,previous,fingerprint,day):
+        [(sid,stocks.get(sid,{}),counts.get(stocks.get(sid,{}).get("cik"),0)) for sid in sorted(ids)],news,configs,filing_refs,macro,bench,RESEARCH_VERSION,ASSUMPTION_VERSION,DEEP_VERSION,TECH_VERSION,SCOPE_VERSION,
+        code_identity("analyze_production.py","technical_valuation.py","auto_valuation.py","valuation_extended.py","valuation.py","analytics.py","catalysts.py","change_detection.py","deep_valuation.py","valuation_quality.py","macro_inputs.py","issuer_research.py","assumption_generation.py")])
+    if macro and benchmark and not oldjob.get("research_fetch_errors") and oldjob.get("scope_version")==SCOPE_VERSION and oldjob.get("attempted")==len(ids) and research_unchanged(oldjob,previous,fingerprint,day):
         return skip_result("analyze",oldjob,valued=oldjob.get("valued"),technical_valued=oldjob.get("technical_valued"),expected_session=session)
     # Prioritize holdings/watchlist and ranked names, but never cut the cohort.
     ordered=sorted(ids,key=lambda sid:(0 if sid in holdings else 1 if sid in watch else 2 if sid in ranked else 3,sid))
     output=[]
     def work(sid):
         st=stocks.get(sid,{})
-        r=assess_independent(s,sid,st,by_id.get(sid,{}),benchmark,day,cal,macro,counts.get(st.get("cik"),0),configs.get(sid,{}) or {},news[sid],manifests)
-        if sid in filing_refs:r["research_sources"]=filing_refs[sid]
+        cfg=configs.get(sid,{}) or {}
+        # Filing evidence is shared by issuer/accession. Lock only multi-listing
+        # issuers; ordinary single listings fetch concurrently under SEC pacing.
+        refs=filing_refs.get(sid,{})
+        cik=st.get("cik")
+        key=(str(cik),pipeline.digest(refs))
+        if not cfg.get("deep_research") and refs:
+            if counts.get(cik,0)>1:
+                with research_lock:
+                    if key not in research_by_cik:research_by_cik[key]=collect_research(refs,prior_research.get(sid),day)
+                    research=research_by_cik[key]
+            else:research=collect_research(refs,prior_research.get(sid),day)
+            cfg=dict(cfg,_auto_research=research)
+        r=assess_independent(s,sid,st,by_id.get(sid,{}),benchmark,day,cal,macro,counts.get(st.get("cik"),0),cfg,news[sid],manifests)
+        if refs:r["research_sources"]=refs
+        if cfg.get("_auto_research"):r["auto_research"]=cfg["_auto_research"]
         return r
     with ThreadPoolExecutor(max_workers=6) as pool:
         for n,r in enumerate(pool.map(work,ordered),1):
@@ -159,7 +184,7 @@ def run(s,day):
         methods=dict(Counter(r["method"] for r in output if r.get("method"))),
         unresolved_reasons=dict(Counter(r.get("reason","unknown") for r in output if r["status"]=="UNRESOLVED")),
         expected_return_available=sum(r.get("expected_return") is not None for r in output),decision_ready=False,model_version=DEEP_VERSION,technical_model_version=TECH_VERSION)
-    result.update(deep_model_version=DEEP_VERSION,research_statuses=dict(Counter(r.get("research_status","UNRESOLVED") for r in output)),macro_verified=bool(macro),macro_as_of=macro.get("as_of"),input_fingerprint=None if source_changed or rank_changed or read_errors or not benchmark or not macro else fingerprint,input_read_errors=read_errors,next_time_recheck=next_review)
+    result.update(research_fetch_errors=sum(bool((r.get("auto_research") or {}).get("errors")) for r in output),auto_assumption_version=ASSUMPTION_VERSION,filing_evidence_extracted=sum((r.get("auto_research") or {}).get("status")=="EXTRACTED_EVIDENCE" for r in output),deep_model_version=DEEP_VERSION,research_statuses=dict(Counter(r.get("research_status","UNRESOLVED") for r in output)),macro_verified=bool(macro),macro_as_of=macro.get("as_of"),input_fingerprint=None if source_changed or rank_changed or read_errors or not benchmark or not macro else fingerprint,input_read_errors=read_errors,next_time_recheck=next_review)
     s.put("jobs/analyze",result)
     print(json.dumps(result,sort_keys=True),flush=True)
     return result
