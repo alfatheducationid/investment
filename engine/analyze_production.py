@@ -116,6 +116,7 @@ def run(s,day):
     cal=calendar();session=cal["expected_session"]
     manifests=manifest_map(s,ids);identity=manifest_identity(manifests)
     news,configs=news_and_configs(s,ids,day)
+    filing_refs={r["stock_id"]:r.get("research_sources") for r in s.rows("financials",{"select":"stock_id,research_sources:data->health->research_sources"},order="stock_id.asc") if r["stock_id"] in ids and r.get("research_sources")}
     configs={sid:dict(cfg,_industry_context=industry.get(str(stocks.get(sid,{}).get("sic") or ""),{})) for sid,cfg in configs.items()}
     try:
         raw,url=yahoo_chart("SPY",5);benchmark=normalize_chart(raw,"SPY",url)["rows"]
@@ -124,7 +125,7 @@ def run(s,day):
     bench=[(x["price_date"],x.get("adjusted_close")) for x in benchmark if x["price_date"][:7]<day.isoformat()[:7]]
     rank_inputs=[(sid,{k:by_id.get(sid,{}).get(k) for k in ("profile","core_rank","tactical_rank")}) for sid in sorted(ids)]
     fingerprint=pipeline.digest([generation,session,day.isoformat()[:7],identity,rank_inputs,sorted(holdings),sorted(watch),
-        [(sid,stocks.get(sid,{}),counts.get(stocks.get(sid,{}).get("cik"),0)) for sid in sorted(ids)],news,configs,macro,bench,DEEP_VERSION,TECH_VERSION,SCOPE_VERSION,
+        [(sid,stocks.get(sid,{}),counts.get(stocks.get(sid,{}).get("cik"),0)) for sid in sorted(ids)],news,configs,filing_refs,macro,bench,DEEP_VERSION,TECH_VERSION,SCOPE_VERSION,
         code_identity("analyze_production.py","technical_valuation.py","auto_valuation.py","valuation_extended.py","valuation.py","analytics.py","catalysts.py","change_detection.py","deep_valuation.py","valuation_quality.py","macro_inputs.py")])
     if macro and benchmark and oldjob.get("scope_version")==SCOPE_VERSION and oldjob.get("attempted")==len(ids) and research_unchanged(oldjob,previous,fingerprint,day):
         return skip_result("analyze",oldjob,valued=oldjob.get("valued"),technical_valued=oldjob.get("technical_valued"),expected_session=session)
@@ -133,7 +134,9 @@ def run(s,day):
     output=[]
     def work(sid):
         st=stocks.get(sid,{})
-        return assess_independent(s,sid,st,by_id.get(sid,{}),benchmark,day,cal,macro,counts.get(st.get("cik"),0),configs.get(sid,{}) or {},news[sid],manifests)
+        r=assess_independent(s,sid,st,by_id.get(sid,{}),benchmark,day,cal,macro,counts.get(st.get("cik"),0),configs.get(sid,{}) or {},news[sid],manifests)
+        if sid in filing_refs:r["research_sources"]=filing_refs[sid]
+        return r
     with ThreadPoolExecutor(max_workers=6) as pool:
         for n,r in enumerate(pool.map(work,ordered),1):
             output.append(r)
@@ -155,7 +158,7 @@ def run(s,day):
         statuses=dict(Counter(r["status"] for r in output)),technical_statuses=dict(Counter(r["technical_status"] for r in output)),
         methods=dict(Counter(r["method"] for r in output if r.get("method"))),
         unresolved_reasons=dict(Counter(r.get("reason","unknown") for r in output if r["status"]=="UNRESOLVED")),
-        expected_return_available=sum(r.get("expected_return") is not None for r in output),decision_ready=False,model_version=VERSION,technical_model_version=TECH_VERSION)
+        expected_return_available=sum(r.get("expected_return") is not None for r in output),decision_ready=False,model_version=DEEP_VERSION,technical_model_version=TECH_VERSION)
     result.update(deep_model_version=DEEP_VERSION,research_statuses=dict(Counter(r.get("research_status","UNRESOLVED") for r in output)),macro_verified=bool(macro),macro_as_of=macro.get("as_of"),input_fingerprint=None if source_changed or rank_changed or read_errors or not benchmark or not macro else fingerprint,input_read_errors=read_errors,next_time_recheck=next_review)
     s.put("jobs/analyze",result)
     print(json.dumps(result,sort_keys=True),flush=True)

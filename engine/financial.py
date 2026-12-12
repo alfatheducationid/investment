@@ -2,7 +2,7 @@
 from datetime import date
 from math import isfinite
 
-FACT_SCHEMA_VERSION="valuation-facts-v2"
+FACT_SCHEMA_VERSION="valuation-facts-v3-material-drivers"
 TAGS={
 "RevenueFromContractWithCustomerExcludingAssessedTax","Revenues","SalesRevenueNet",
 "NetIncomeLoss","ProfitLoss","OperatingIncomeLoss","Assets","Liabilities",
@@ -14,7 +14,15 @@ TAGS={
 "ProceedsFromIssuanceOfLongTermDebt","RepaymentsOfLongTermDebt","ProceedsFromRepaymentsOfShortTermDebt",
 "CommonStockDividendsPerShareDeclared","PaymentsOfDividendsPerShare","PurchaseOfPropertyAndEquipment",
 "PreferredStockValue","PreferredStockCarryingValue","MinorityInterest",
-"WeightedAverageNumberOfSharesOutstandingBasic","DebtCurrent","InterestAndDebtExpense"
+"WeightedAverageNumberOfSharesOutstandingBasic","DebtCurrent","InterestAndDebtExpense",
+"EntityCommonStockSharesOutstanding","EarningsPerShareBasic","EarningsPerShareDiluted",
+"DepreciationDepletionAndAmortization","DepreciationDepletionAndAmortizationPropertyPlantAndEquipment",
+"Depreciation","AmortizationOfIntangibleAssets","AccountsReceivableNetCurrent","InventoryNet","AccountsPayableCurrent",
+"OperatingLeaseLiabilityCurrent","OperatingLeaseLiabilityNoncurrent","PaymentsForRepurchaseOfCommonStock","PaymentsOfDividendsCommonStock",
+"PremiumsEarnedNet","PremiumsEarned","PolicyholderBenefitsAndClaimsIncurredNet","BenefitsLossesAndExpenses","NetInvestmentIncome","InvestmentIncomeNet",
+"InterestIncomeExpenseNet","ProvisionForLoanLeaseAndOtherLosses","ProvisionForCreditLosses","NoninterestIncome","NoninterestExpense",
+"OperatingExpenses","IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+"NetIncomeLossAvailableToCommonStockholdersBasic","NetIncomeLossAvailableToCommonStockholdersDiluted"
 }
 FORMS={"10-K","10-Q","20-F","40-F","10-K/A","10-Q/A","20-F/A","40-F/A","6-K","6-K/A"}
 

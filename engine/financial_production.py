@@ -8,6 +8,7 @@ from . import pipeline
 from .financial import FACT_SCHEMA_VERSION
 from .financial_health import audit,retryable
 from .analytics import fundamentals
+from .filing_evidence import references
 VERSION="financial-two-phase-v1"
 
 def needs_refresh(row,health,ids,facts,day):
@@ -42,6 +43,9 @@ def check_one(s,stock,day):
     ids=pipeline.filing_ids(sub)
     facts=s.get("financial/"+sid,[]) or []
     health=audit(stock,sub,facts,day)
+    # Source links are taken from the submissions response already fetched.
+    # No additional per-name requests or assertion of reviewed guidance.
+    if sub.get("cik") is not None:health["research_sources"]=references(sub,day)
     reasons,key=needs_refresh(row,health,ids,facts,day)
     health["refresh_needed"]=bool(reasons)
     health["refresh_reasons"]=reasons

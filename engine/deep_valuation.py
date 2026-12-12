@@ -19,7 +19,11 @@ def assumption(scenario,name,day,scalar=False):
     x=sourced(scenario.get(name),day);a=x.get("value")
     if scalar:
         if not number(a):raise ValueError("invalid assumption "+name)
-    elif not isinstance(a,list) or len(a)!=5 or not all(number(z) for z in a):raise ValueError("five annual values required: "+name)
+    elif isinstance(a,dict) and set(a)=={"year1","year5"} and all(number(a[k]) for k in a):
+        # Explicitly sourced endpoints with a documented linear transition.
+        # No hidden defaults or requiring fifteen manually entered annual points.
+        a=[a["year1"]+(a["year5"]-a["year1"])*i/4 for i in range(5)]
+    elif not isinstance(a,list) or len(a)!=5 or not all(number(z) for z in a):raise ValueError("five annual values or sourced year1/year5 anchors required: "+name)
     return a
 def historical_context(stock,profile,facts,day):
     # Compact actual financial context; archive retains complete raw provenance.
