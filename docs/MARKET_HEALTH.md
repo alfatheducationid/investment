@@ -7,3 +7,6 @@ Transient HTTP 408/429/500/502/503/504 and transport failures retry on read-only
 
 ## Delayed recovery
 A failed production stage (including non-transient failures), or a successful stage paused for provider cooldown, requests a new workflow dispatch after a 30-minute delay in a separate recovery job. The delay does not hold the market-writer concurrency lock. The existing continuation counter bounds the chain to five additional invocations; regular hourly and post-close schedules remain available. Successful runs with pending work continue immediately as before. Dispatch and runner start are best effort and require the existing Actions write permission. Cancelled or skipped stages are not retried by this job. Checkpoints are retained.
+
+## Price monitoring tolerance
+Latest remains exact. Monitoring classifies 1–2 completed trading sessions behind as ACCEPTABLE, 3–5 as STALE and >5 as CRITICAL. Missing, invalid and unknown remain distinct. Collection still attempts all non-latest stocks; repair queue prioritizes missing/invalid, critical, stale, acceptable, then historical gaps. SCREEN and technical valuation retain exact latest-session gates. The calendar publishes six recent completed sessions for the dashboard RPC. No change to KB or tables.

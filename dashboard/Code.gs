@@ -173,7 +173,7 @@ function writeMarketHealth(ss,h) {
     ['Stale prices',valid?Number(f.stale):'UNKNOWN','Stored date older than expected'],
     ['Missing prices',Number(f.missing||0),'No market_data row'],
     ['Invalid / unknown',Number(f.invalid||0)+Number(f.unknown||0),'Invalid latest bar or calendar/date unknown'],
-    ['Freshness rate',valid&&f.eligible?Number(f.fresh)/Number(f.eligible):'UNKNOWN','Fresh / all eligible'],
+    ['Latest coverage',valid&&f.eligible?Number(f.fresh)/Number(f.eligible):'UNKNOWN','Exact latest / all eligible'],
     ['Historical audit',a.audit_id?(auditCurrent?'CURRENT SESSION':'OLDER SNAPSHOT'):'PENDING',a.observed?formatWib(a.observed):'Archive audit not yet published'],
     ['Historical gap stocks',a.audit_id?Number(a.stocks_with_gaps):'NOT VERIFIED','Internal absent or invalid bars; audit snapshot'],
     ['Internal missing bars',a.audit_id?Number(a.internal_missing_bars):'NOT VERIFIED','Missing sessions inside observed or verified listing window'],
@@ -186,11 +186,23 @@ function writeMarketHealth(ss,h) {
   d.getRange('A23:C37').setValues(rows);
   d.getRange('B30').setNumberFormat('0.00%');
   d.getRange('B37').setNumberFormat('0.00%');
+  const m=f.monitoring||{},known=valid&&m.eligible===f.eligible;
+  const summary=[['PRICE TOLERANCE','COUNT / RATE','DEFINITION'],
+    ['Acceptable coverage',known&&f.eligible?(m.latest+m.acceptable)/f.eligible:'UNKNOWN','0–2 completed trading sessions'],
+    ['Latest',known?m.latest:'UNKNOWN','0 sessions behind'],
+    ['Acceptable',known?m.acceptable:'UNKNOWN','1–2 sessions behind'],
+    ['Stale',known?m.stale:'UNKNOWN','3–5 sessions behind'],
+    ['Critical',known?m.critical:'UNKNOWN','More than 5 sessions behind'],
+    ['Missing',known?m.missing:'UNKNOWN','No price'],
+    ['Invalid / unknown',known?m.invalid+m.unknown:'UNKNOWN','Not verified; never counted as healthy']];
+  d.getRange('J14:L21').setValues(summary);
+  d.getRange('J14:L14').setBackground('#17365d').setFontColor('#ffffff').setFontWeight('bold');
+  d.getRange('K15').setNumberFormat('0.00%');
   d.getRange('A23:C23').setBackground('#17365d').setFontColor('#ffffff').setFontWeight('bold');
 }
 function refreshMarketDetail(ss,p,endpoint,token,h,force) {
   if(!h)return;
-  const a=h.audit||{}, version=String(a.audit_id||'pending')+':'+String(h.expected_session||'unknown');
+  const a=h.audit||{}, version=String(a.audit_id||'pending')+':'+String(h.expected_session||'unknown')+':tolerance-v1';
   let tab=ss.getSheetByName('MARKET HEALTH');
   if(tab && p.getProperty('ICC_MARKET_DETAIL_VERSION')===version && !force)return;
   const r=UrlFetchApp.fetch(endpoint+'?detail=market',{method:'get',headers:{'x-dashboard-token':token},followRedirects:false,muteHttpExceptions:true});
@@ -213,7 +225,7 @@ function refreshMarketDetail(ss,p,endpoint,token,h,force) {
   if(filter&&filter.getRange().getNumRows()!==data.length+1)filter.remove();
   if(!tab.getFilter()&&data.length)tab.getRange(4,1,data.length+1,header.length).createFilter();
   tab.setColumnWidths(1,13,115);tab.setColumnWidth(14,260);tab.setColumnWidth(15,260);
-  p.setProperty('ICC_MARKET_DETAIL_VERSION',String(payload.audit_id||'pending')+':'+String(payload.expected_session||'unknown'));
+  p.setProperty('ICC_MARKET_DETAIL_VERSION',String(payload.audit_id||'pending')+':'+String(payload.expected_session||'unknown')+':tolerance-v1');
 }
 
 

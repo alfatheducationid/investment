@@ -1,5 +1,5 @@
 import unittest
-from engine.market_health import inspect,priority
+from engine.market_health import inspect,priority,monitoring_status,repair_order
 from engine.screen_production import apply_ranking
 from engine.analytics import build_metrics
 from engine.pipeline import State
@@ -29,6 +29,13 @@ class MarketHealth(unittest.TestCase):
         self.assertEqual(r["freshness"],"INVALID")
         self.assertEqual(r["invalid"],1)
         self.assertEqual(inspect(self.st,[],self.sessions)["freshness"],"MISSING")
+    def test_monitoring_tolerance_keeps_collection_strict(self):
+        sessions=["2026-12-01","2026-12-02","2026-12-03","2026-12-04","2026-12-07","2026-12-08","2026-12-09"]
+        for lag,status in [(0,"LATEST"),(1,"ACCEPTABLE"),(2,"ACCEPTABLE"),(3,"STALE"),(5,"STALE"),(6,"CRITICAL")]:
+            r=inspect(self.st,[bar(x) for x in sessions[:len(sessions)-lag]],sessions)
+            self.assertEqual(monitoring_status(r),status)
+            if lag:self.assertEqual(r["freshness"],"STALE");self.assertLess(priority(r),3)
+        self.assertLess(repair_order(inspect(self.st,[bar(sessions[0])],sessions)),repair_order(inspect(self.st,[bar(sessions[-2])],sessions)))
     def test_verified_listing_date(self):
         st=dict(self.st,verified_listing_start=self.sessions[2],listing_start_verified=True)
         r=inspect(st,[bar(x) for x in self.sessions[2:]],self.sessions)

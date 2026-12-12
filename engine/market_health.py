@@ -21,7 +21,7 @@ def calendar(now=None):
     rows=[(x.strftime("%Y-%m-%d"),cal.session_close(x).isoformat()) for x in cal.sessions_in_range(str(start),str(day+timedelta(days=14)))]
     sessions=[d for d,c in rows if datetime.fromisoformat(c)<=now]
     if not sessions:raise RuntimeError("calendar has no completed sessions")
-    return dict(version=VERSION,calendar_source="exchange_calendars XNYS "+xc.__version__,as_of=now.isoformat(),window_start=str(start),sessions=sessions,expected_session=sessions[-1],future_sessions=[dict(date=d,close=c) for d,c in rows if d>sessions[-1]])
+    return dict(version=VERSION,calendar_source="exchange_calendars XNYS "+xc.__version__,as_of=now.isoformat(),window_start=str(start),sessions=sessions,expected_session=sessions[-1],recent_sessions=sessions[-6:],future_sessions=[dict(date=d,close=c) for d,c in rows if d>sessions[-1]])
 def positive(x):return isinstance(x,(int,float)) and not isinstance(x,bool) and isfinite(x) and x>0
 def valid(x):
     return all(positive(x.get(k)) for k in ("open","high","low","close","adjusted_close")) and x["high"]>=max(x["open"],x["close"],x["low"]) and x["low"]<=min(x["open"],x["close"],x["high"]) and isinstance(x.get("volume"),(int,float)) and isfinite(x["volume"]) and x["volume"]>=0
@@ -75,7 +75,7 @@ def publish(s,stocks,cal,rows,prior,repair):
     f=Counter(r["freshness"] for r in rows); hist=Counter(r["history"] for r in rows)
     summary=dict(version=VERSION,slot=slot,audit_id=audit_id,chunks=(len(rows)+CHUNK-1)//CHUNK,
       observed=datetime.now(timezone.utc).isoformat(),calendar={k:v for k,v in cal.items() if k!="sessions"},
-      generation=s.get("jobs/universe-publish",{}).get("generation"),eligible=len(stocks),audited=len(rows),freshness=dict(f),history=dict(hist),
+      generation=s.get("jobs/universe-publish",{}).get("generation"),eligible=len(stocks),audited=len(rows),freshness=dict(f),monitoring=dict(Counter(monitoring_status(r) for r in rows)),history=dict(hist),
       latest_stored=max((r["last"] for r in rows if r.get("last")),default=None),
       expected_bars=sum(r.get("expected") or 0 for r in rows),available_bars=sum(r.get("available") or 0 for r in rows),
       internal_missing_bars=sum(r.get("internal") or 0 for r in rows),trailing_missing_bars=sum(r.get("trailing") or 0 for r in rows),
@@ -92,6 +92,19 @@ def audit(s,stocks,cal,old=None):
     with ThreadPoolExecutor(max_workers=6) as pool:
         rows=list(pool.map(lambda st:read_one(s,st,manifests,cal,old.get(st["id"])),stocks.values()))
     return rows
+def monitoring_status(r):
+    """Dashboard tolerance only; exact freshness still controls collection."""
+    status=r["freshness"]
+    if status=="FRESH":return "LATEST"
+    if status!="STALE":return status
+    lag=r.get("trailing")
+    if lag is None:return "UNKNOWN"
+    if lag<=2:return "ACCEPTABLE"
+    if lag<=5:return "STALE"
+    return "CRITICAL"
+def repair_order(r):
+    status=monitoring_status(r)
+    return {"MISSING":0,"INVALID":1,"READ_ERROR":1,"CRITICAL":2,"STALE":3,"ACCEPTABLE":4}.get(status,5 if r["history"]=="GAPS" else 6)
 def priority(r):
     if r["freshness"]=="MISSING":return 0
     if r["freshness"] in ("STALE","INVALID","READ_ERROR"):return 1
@@ -128,7 +141,7 @@ def run_batch(s,stocks,day,*,limit=1000,budget=5*3600,workers=4):
         retry=dict(session=session,generation=gen,attempted=[],outcomes={})
     seen=set(retry["attempted"]);attempted_initial=set(job.get("attempted_initial",[]))&set(stocks)
     rows=audit(s,stocks,cal)
-    todo=[r for r in sorted(rows,key=lambda r:(priority(r),r.get("last") or "",r["id"])) if (priority(r)<3 or r["id"] not in attempted_initial) and r["id"] not in seen]
+    todo=[r for r in sorted(rows,key=lambda r:(repair_order(r),r.get("last") or "",r["id"])) if (priority(r)<3 or r["id"] not in attempted_initial) and r["id"] not in seen]
     summary=publish(s,stocks,cal,rows,old,dict(session=session,attempted=len(seen),pending=len(todo),status="AUDITED"))
     print(json.dumps(dict(stage="market_health_audit",summary={k:v for k,v in summary.items() if k!="calendar"})),flush=True)
     # The latest completed session may be today's session after close.

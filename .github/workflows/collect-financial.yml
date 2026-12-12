@@ -81,5 +81,5 @@ jobs:
         run: |
           if [[ "$CONTINUATION" =~ ^[0-5]$ ]] && (( CONTINUATION < 5 )); then
             sleep 1800
-            gh workflow run collect-financial.yml --ref main -f continuation="$((CONTINUATION+1))"
+            gh workflow run --repo "$GITHUB_REPOSITORY" collect-financial.yml --ref main -f continuation="$((CONTINUATION+1))"
           fi
