@@ -12,6 +12,7 @@ STORAGE_LIMIT=800_000_000
 class Storage(Store):
     def call(self,path,method="GET",data=None,headers=None):
         h=dict(self.headers);h.update(headers or {})
+        if path.startswith("/rest/v1/"):h.setdefault("Accept-Encoding","gzip")
         # Read requests are safe to repeat; capacity RPC is read-only despite POST.
         # Never blindly replay a storage mutation or unknown POST.
         safe=method=="GET" or (method=="POST" and path=="/rest/v1/rpc/ingestion_capacity_read")
@@ -23,11 +24,13 @@ class Storage(Store):
                 with urlopen(Request(URL+path,data=data,headers=h,method=method),timeout=60) as r:
                     raw=r.read()
                     if meter:meter.observe(len(raw),r.headers.get("CF-Cache-Status","") if r.headers else "")
+                    if r.headers and str(r.headers.get("Content-Encoding","")).lower()=="gzip":raw=gzip.decompress(raw)
                     return r.status,raw
             except HTTPError as e:
                 code=e.code
                 raw=e.read()
                 if meter:meter.observe(len(raw),e.headers.get("CF-Cache-Status","") if e.headers else "")
+                if e.headers and str(e.headers.get("Content-Encoding","")).lower()=="gzip":raw=gzip.decompress(raw)
                 if code not in (408,429,500,502,503,504) or i+1==attempts:return code,raw
                 after=e.headers.get("Retry-After","") if e.headers else ""
                 delay=min(120,max(2**(i+1),int(after))) if after.isdigit() else 2**(i+1)

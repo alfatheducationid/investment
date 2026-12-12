@@ -14,6 +14,27 @@ def run(s,stage,day):
         return dict(status="GATED",reason="universe publication or classification not verified")
     if stage=="universe":
         return pipeline.universe(s)
+    # Verify no-work gates with compact checkpoints before fetching 5k/13k
+    # stock metadata. Legacy or incomplete checkpoints take the normal path.
+    n=(cls.get("statuses") or {}).get("ELIGIBLE")
+    gen=published.get("generation")
+    if n and gen and cls.get("total")==published.get("count") and hasattr(s,"job_projection"):
+        if stage=="collect-market":
+            from .market_health import calendar,clean_session,completed_attempts
+            cal=calendar();old=s.get("jobs/market-health",{})
+            j=s.job_projection("collect-market",["cycle","last_market_session","market_health_session","last_attempted_market_session","pending","initial_complete"])
+            if clean_session(old,j,cal,gen,n):
+                return dict(status="UP_TO_DATE",stage=stage,reason="SESSION_CURRENT_NO_KNOWN_GAPS",processed=0,pending=0)
+            retry=s.job_projection("market-health-repair",["session","generation","attempted"])
+            if completed_attempts(old,j,retry,cal,gen,n):
+                unresolved=old["repair"].get("unresolved",0)
+                return dict(status="SESSION_ATTEMPTS_COMPLETE" if unresolved else "UP_TO_DATE",stage=stage,unresolved=unresolved,processed=0,pending=0)
+        if stage=="collect-financial":
+            from .financial_production import VERSION
+            from .financial import FACT_SCHEMA_VERSION
+            j=s.job_projection("collect-financial",["engine_version","fact_schema_version","generation","cycle","phase","pending","checked_count","initial_complete"])
+            if j.get("engine_version")==VERSION and j.get("fact_schema_version")==FACT_SCHEMA_VERSION and j.get("generation")==gen and j.get("cycle")==day.isoformat() and j.get("phase")=="COMPLETE" and j.get("pending")==[] and j.get("checked_count")==n:
+                return dict(status="UP_TO_DATE",stage=stage,reason="DAILY_CHECK_COMPLETE",processed=0,pending=0,retryable=0)
     stocks,unmapped=pipeline.news_universe(s) if stage=="collect-news" else (pipeline.eligible(s),[])
     if stage=="collect-market":
         from .market_health import run as market_health_run

@@ -107,6 +107,7 @@ def ensure_classification(s):
     s.put("jobs/universe-classification",dict(result,status="VERIFIED",cycle=today().isoformat()))
     return result
 def eligible(s):
+    if hasattr(s,"eligible_stocks"):return s.eligible_stocks()
     u=s.get("universe")
     if u is None:raise RuntimeError("UNIVERSE required")
     return {r["id"]:r for r in u if r["status"]=="ELIGIBLE"}
@@ -202,8 +203,9 @@ def batch(s,kind,day,fn,stocks=None,*,deadline=None):
 def news_universe(s):
     stocks=eligible(s)
     extra=set(s.get("holdings",[]))|set(s.get("watchlist",[]))
-    for r in s.get("universe",[]):
-        if r["id"] in extra and r.get("ticker") and r.get("listing_status")=="active":stocks[r["id"]]=r
+    if not hasattr(s,"eligible_stocks"):
+        for r in s.get("universe",[]):
+            if r["id"] in extra and r.get("ticker") and r.get("listing_status")=="active":stocks[r["id"]]=r
     for r in s.get("portfolio_securities",[]):
         if r["id"] in extra and r.get("ticker"):stocks.setdefault(r["id"],r)
     missing=extra-set(stocks)

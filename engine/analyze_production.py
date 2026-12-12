@@ -119,7 +119,7 @@ def run(s,day):
     published=s.get("jobs/universe-publish",{})
     if published.get("status")!="complete":raise RuntimeError("universe publication incomplete")
     generation=published["generation"]
-    universe=s.get("universe",[])
+    universe=list(s.eligible_stocks().values()) if hasattr(s,"eligible_stocks") else s.get("universe",[])
     eligible={r["id"] for r in universe if r.get("status")=="ELIGIBLE"}
     if not eligible:raise RuntimeError("empty eligible universe")
     ids=eligible|holdings|watch

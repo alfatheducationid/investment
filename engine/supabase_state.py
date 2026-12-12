@@ -56,6 +56,18 @@ class SupabaseState:
             # Avoid echoing large market evidence or valuation rows.
             result=self.rest(table,{"on_conflict":conflict,"select":conflict},"POST",batch)
             if len(result)!=len(batch):raise RuntimeError(f"{table} write count mismatch")
+    def job_projection(self,key,fields):
+        select=",".join(k+":checkpoint->"+k for k in fields)
+        return self.one("jobs",{"job_name":"eq."+key,"select":select}) or {}
+    def eligible_stocks(self):
+        j=self.job("universe-publish",{});cls=self.job_projection("universe-classification",["status","total","statuses"])
+        if j.get("status")!="complete" or cls.get("status")!="VERIFIED" or cls.get("total")!=j.get("count"):
+            return {r["id"]:r for r in self.get("universe",[]) if r["status"]=="ELIGIBLE"}
+        rows=self.rows("stocks",{"select":"metadata","status":"eq.ELIGIBLE","metadata->>generation":"eq."+j["generation"]},order="id.asc")
+        out={r["metadata"]["id"]:r["metadata"] for r in rows}
+        if len(out)!=len(rows) or len(out)!=(cls.get("statuses") or {}).get("ELIGIBLE") or any(r.get("status")!="ELIGIBLE" for r in out.values()):
+            raise RuntimeError("eligible universe coverage mismatch")
+        return out
     def job(self,key,default=None):
         row=self.one("jobs",{"job_name":"eq."+key})
         return row["checkpoint"] if row else default
@@ -257,7 +269,12 @@ class SupabaseState:
             return [r["stock_id"] for r in self.rows("watchlist",{"select":"stock_id"},order="stock_id.asc")]
         if key=="portfolio_securities":
             ids=set(self.get("holdings",[]))|set(self.get("watchlist",[]))
-            return [x["metadata"] for x in self.rows("stocks",{"select":"metadata"},order="id.asc") if x["metadata"]["id"] in ids]
+            if not ids:return []
+            out=[]
+            ids=sorted(ids)
+            for i in range(0,len(ids),100):
+                out.extend(x["metadata"] for x in self.rows("stocks",{"select":"metadata","id":"in.("+",".join(ids[i:i+100])+")"},order="id.asc"))
+            return out
         if key.startswith("jobs/"):return self.job(key[5:],default)
         if key=="approved_technical_curves" or key.startswith("valuation_inputs/"):return self.job("config/"+key,default)
         raise ValueError("unmapped state key")

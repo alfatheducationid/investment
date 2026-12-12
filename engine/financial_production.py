@@ -131,6 +131,7 @@ def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=3):
         job["phase"]="FILING_CHECK" if job["check_pending"] else "SELECTIVE_REFRESH" if job["refresh_pending"] else "COMPLETE"
         job["attempted_initial"]=sorted(attempted)
         job["initial_complete"]=set(stocks).issubset(attempted)
+        job["checked_count"]=len(set(job.get("check_results",{}))&set(stocks))
         s.put("jobs/collect-financial",job)
     def invoke(sid,phase):
         try:
