@@ -2,7 +2,7 @@
 from datetime import date
 from math import isfinite
 
-FACT_SCHEMA_VERSION="valuation-facts-v3-material-drivers"
+FACT_SCHEMA_VERSION="valuation-facts-v4-metric-coverage"
 TAGS={
 "RevenueFromContractWithCustomerExcludingAssessedTax","Revenues","SalesRevenueNet",
 "NetIncomeLoss","ProfitLoss","OperatingIncomeLoss","Assets","Liabilities",
@@ -22,7 +22,8 @@ TAGS={
 "PremiumsEarnedNet","PremiumsEarned","PolicyholderBenefitsAndClaimsIncurredNet","BenefitsLossesAndExpenses","NetInvestmentIncome","InvestmentIncomeNet",
 "InterestIncomeExpenseNet","ProvisionForLoanLeaseAndOtherLosses","ProvisionForCreditLosses","NoninterestIncome","NoninterestExpense",
 "OperatingExpenses","IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
-"NetIncomeLossAvailableToCommonStockholdersBasic","NetIncomeLossAvailableToCommonStockholdersDiluted"
+"NetIncomeLossAvailableToCommonStockholdersBasic","NetIncomeLossAvailableToCommonStockholdersDiluted",
+ "FinancingReceivableRecordedInvestmentNonaccrualStatus","FinancingReceivableExcludingAccruedInterestBeforeAllowanceForCreditLoss","UnderwritingIncomeLoss"
 }
 FORMS={"10-K","10-Q","20-F","40-F","10-K/A","10-Q/A","20-F/A","40-F/A","6-K","6-K/A"}
 
