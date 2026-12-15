@@ -66,6 +66,11 @@ def refresh_one(s,stock,day,key):
     r=pipeline.financial(s,stock,day,force_refresh=True,refresh_key=key)
     return dict(status="REFRESHED",**r)
 
+def compact_result(r):
+    # Detailed financial metrics/health are already persisted per issuer.
+    # A checkpoint only needs resume state, result status and bounded errors.
+    return {k:r[k] for k in ("status","retryable","reason","filing_status","annual_status","metric_status") if k in r}
+
 def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=3):
     gen=s.get("jobs/universe-publish",{}).get("generation")
     job=s.get("jobs/collect-financial",{}) or {}
@@ -97,7 +102,14 @@ def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=3):
         job["phase"]="FILING_CHECK" if job["check_pending"] else "SELECTIVE_REFRESH" if job["refresh_pending"] else "COMPLETE"
         job["attempted_initial"]=sorted(attempted)
         job["initial_complete"]=set(stocks).issubset(attempted)
-        s.put("jobs/collect-financial",job)
+        # Retry a transient checkpoint failure without discarding in-memory progress.
+        for attempt in range(3):
+            try:
+                s.put("jobs/collect-financial",job)
+                break
+            except (RuntimeError,OSError) as exc:
+                if attempt==2 or not retryable(str(exc)):raise
+                time.sleep(2**attempt)
     def invoke(sid,phase):
         try:
             if phase=="check":return check_one(s,stocks[sid],day)
@@ -121,9 +133,9 @@ def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=3):
                     batch=list(pool.map(lambda sid:invoke(sid,phase),group))
                     for sid,r in zip(group,batch):
                         attempted.add(sid);processed+=1
-                        job["results"][sid]=r
+                        job["results"][sid]=compact_result(r)
                         if phase=="check":
-                            checked+=1;job["check_results"][sid]=r
+                            checked+=1;job["check_results"][sid]={"status":r["status"]}
                             if r["status"]=="CHECKED":
                                 job["check_pending"].remove(sid)
                                 if r["refresh_reasons"]:
@@ -131,7 +143,7 @@ def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=3):
                             elif not r.get("retryable"):job["check_pending"].remove(sid)
                         else:
                             refreshed+=int(r["status"]=="REFRESHED")
-                            job["refresh_results"][sid]=r
+                            job["refresh_results"][sid]={"status":r["status"]}
                             if r["status"]=="REFRESHED" or not r.get("retryable"):job["refresh_pending"].pop(sid,None)
                     if processed%25<workers:save()
                 save()
