@@ -33,53 +33,121 @@ def profile(r):
 def ratio(a,b):
     return a/b if a is not None and b is not None and b>0 else None
 def growth(a,b):return ratio(a-b,b) if a is not None and b is not None and a>=0 else None
-def fact_series(facts,tags,annual=True):
-    # Keep one taxonomy and concept; latest annual filing wins only when
-    # observations agree at the same filing date. No mixed-period growth.
+ANNUAL_FORMS={"10-K","10-K/A","20-F","20-F/A","40-F","40-F/A"}
+METRIC_VERSION="financial-metrics-v2"
+REVENUE=["RevenueFromContractWithCustomerExcludingAssessedTax","Revenues","SalesRevenueNet","Revenue"]
+def fact_series(facts,tags,annual=True,unit="USD",taxonomy=None):
+    # A single taxonomy/concept/currency for each series. Never FX-mix.
     candidates=[]
     for tag in tags:
         groups=defaultdict(list)
         for x in facts:
-            if x.get("tag")!=tag or x.get("unit")!="USD" or x.get("form") not in {"10-K","10-K/A","20-F","20-F/A","40-F","40-F/A"} or not finite(x.get("value")):continue
+            if x.get("tag")!=tag or x.get("unit")!=unit or x.get("form") not in ANNUAL_FORMS or not finite(x.get("value")):continue
+            if taxonomy is not None and x.get("taxonomy")!=taxonomy:continue
             if annual:
                 if not x.get("start"):continue
                 days=(date.fromisoformat(x["end"])-date.fromisoformat(x["start"])).days+1
                 if not 330<=days<=400:continue
             elif x.get("start"):continue
             groups[str(x.get("taxonomy") or "")].append(x)
-        if not groups:continue
-        rows=max(groups.items(),key=lambda item:(len({x["end"] for x in item[1]}),item[0]))[1]
-        by_end={}
-        for x in rows:
-            by_end.setdefault(x["end"],[]).append(x)
-        result={}
-        for end,items in by_end.items():
-            filed=max(x["filed"] for x in items)
-            latest=[x for x in items if x["filed"]==filed]
-            if len({(x.get("start"),x["value"]) for x in latest})==1:result[end]=latest[0]["value"]
-        if result:candidates.append(result)
-    # Prefer the latest comparable annual period, rather than an obsolete
-    # XBRL tag with earlier observations. Preserve a single concept series.
+        for rows in groups.values():
+            by_end=defaultdict(list)
+            for x in rows:by_end[x["end"]].append(x)
+            result={}
+            for end,items in by_end.items():
+                filed=max(x["filed"] for x in items)
+                latest=[x for x in items if x["filed"]==filed]
+                if len({(x.get("start"),x["value"]) for x in latest})==1:result[end]=latest[0]["value"]
+            if result:candidates.append(result)
     return max(candidates,key=lambda x:(max(x),len(x)),default={})
+
+def annual_basis(facts):
+    # Use the most recent complete-year revenue series, not stale USD convenience
+    # translations. All ratios use the SAME taxonomy and currency.
+    choices=[]
+    for taxonomy,unit in sorted({(x.get("taxonomy") or "",x.get("unit") or "") for x in facts if x.get("tag") in REVENUE}):
+        if taxonomy not in ("us-gaap","ifrs-full") or len(unit)!=3 or not unit.isalpha() or not unit.isupper():continue
+        rev=fact_series(facts,REVENUE,unit=unit,taxonomy=taxonomy)
+        if rev:choices.append((taxonomy,unit,rev))
+    if not choices:return None
+    return max(choices,key=lambda x:(max(x[2]),len(x[2]),x[1]=="USD",x[0],x[1]))
+
 def fundamentals(facts):
-    rev=fact_series(facts,["RevenueFromContractWithCustomerExcludingAssessedTax","Revenues","SalesRevenueNet","Revenue"])
-    if not rev:return {}
+    basis=annual_basis(facts)
+    if basis is None:return {}
+    taxonomy,unit,rev=basis
     dates=sorted(rev);d=dates[-1]
     prev=next((p for p in reversed(dates[:-1]) if 330<=(date.fromisoformat(d)-date.fromisoformat(p)).days<=400),None)
-    ni=fact_series(facts,["NetIncomeLoss","ProfitLoss"])
-    op=fact_series(facts,["OperatingIncomeLoss","ProfitLossFromOperatingActivities"])
-    eq=fact_series(facts,["StockholdersEquity","Equity"],False)
-    cfo=fact_series(facts,["NetCashProvidedByUsedInOperatingActivities","CashFlowsFromUsedInOperatingActivities"])
-    cap=fact_series(facts,["PaymentsToAcquirePropertyPlantAndEquipment","PurchaseOfPropertyPlantAndEquipment"])
-    debt=fact_series(facts,["LongTermDebt"],False)
-    short=fact_series(facts,["ShortTermBorrowings"],False)
-    de=ratio(debt[d]+short[d],eq.get(d)) if d in debt and d in short and debt[d]>=0 and short[d]>=0 else None
+    def series(tags,annual=True):
+        return fact_series(facts,tags,annual,unit,taxonomy)
+    ni=series(["NetIncomeLoss","ProfitLoss","NetIncomeLossAvailableToCommonStockholdersBasic"])
+    op=series(["OperatingIncomeLoss","ProfitLossFromOperatingActivities"])
+    eq=series(["StockholdersEquity","EquityAttributableToOwnersOfParent","Equity"],False)
+    cfo=series(["NetCashProvidedByUsedInOperatingActivities","CashFlowsFromUsedInOperatingActivities"])
+    cap=series(["PaymentsToAcquirePropertyPlantAndEquipment","PurchaseOfPropertyPlantAndEquipment","PurchaseOfPropertyAndEquipment"])
+    def balance(tags):return series(tags,False).get(d)
+    # Prefer a non-overlapping current/noncurrent bridge. Never add current
+    # maturities to a long-term debt total; never infer unreported debt is zero.
+    bridges=[]
+    if taxonomy=="us-gaap":
+        bridges=[
+            (balance(["DebtCurrent"]),balance(["LongTermDebtNoncurrent"]),"current_debt_plus_noncurrent"),
+            (balance(["LongTermDebt"]),balance(["ShortTermBorrowings"]),"total_long_term_plus_short_term"),
+        ]
+        current=balance(["LongTermDebtCurrent"]);noncurrent=balance(["LongTermDebtNoncurrent"]);short=balance(["ShortTermBorrowings"])
+        if all(v is not None and v>=0 for v in (current,noncurrent,short)):
+            bridges.append((current+noncurrent,short,"current_maturities_plus_noncurrent_plus_short_term"))
+    elif taxonomy=="ifrs-full":
+        bridges=[(balance(["CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings"]),balance(["LongtermBorrowings"]),"ifrs_current_plus_noncurrent")]
+    total_debt=None;debt_basis=None
+    for a,b,label in bridges:
+        if a is not None and b is not None and a>=0 and b>=0:
+            total_debt=a+b;debt_basis=label;break
+    de=ratio(total_debt,eq.get(d))
     avg=(eq[d]+eq[prev])/2 if d in eq and prev in eq and eq[d]>0 and eq[prev]>0 else None
-    # Positive-to-negative earnings is a measurable decline; a nonpositive
-    # prior denominator does not produce a meaningful growth percentage.
     ni_growth=ratio(ni[d]-ni[prev],ni[prev]) if d in ni and prev in ni else None
+    # Negative/zero base is not a comparable conventional growth percentage.
+    # Preserve signed change separately; do not feed it into existing scoring.
+    earnings_change=ni[d]-ni[prev] if d in ni and prev in ni else None
+    growth_context=("MISSING_COMPARABLE_INCOME" if earnings_change is None else
+                    "COMPARABLE" if ni[prev]>0 else "ZERO_BASE" if ni[prev]==0 else
+                    "TURNAROUND" if ni[d]>=0 else "LOSS_NARROWED" if ni[d]>ni[prev] else "LOSS_WIDENED" if ni[d]<ni[prev] else "LOSS_UNCHANGED")
     fcf=cfo[d]-cap[d] if d in cfo and d in cap and cap[d]>=0 else None
-    return dict(revenue_growth=growth(rev[d],rev.get(prev)),net_income_growth=ni_growth,operating_margin=ratio(op.get(d),rev[d]),roe=ratio(ni.get(d),avg),debt_equity=de,fcf_margin=ratio(fcf,rev[d]),period_end=d,prior_period_end=prev,earnings_context="LOSS" if ni.get(d,0)<0 else "NONNEGATIVE" if d in ni else "UNKNOWN",fcf_context="NEGATIVE" if fcf is not None and fcf<0 else "NONNEGATIVE" if fcf is not None else "UNKNOWN")
+    # Specialist values are provisional evidence-derived factors, not new KB
+    # weights. Normalize cyclical earnings by revenue for peer comparability.
+    # Require at least 3 contiguous fiscal years; never call a short sample a cycle.
+    history=[]
+    for p in reversed(dates):
+        if history and not 330<=(date.fromisoformat(history[-1])-date.fromisoformat(p)).days<=400:break
+        if p not in ni or rev[p]<=0:break
+        history.append(p)
+        if len(history)==5:break
+    normalized=mean(ni[p]/rev[p] for p in history) if len(history)>=3 else None
+    # Credit quality: higher is better (negative nonaccrual/gross receivable).
+    nonaccrual=balance(["FinancingReceivableRecordedInvestmentNonaccrualStatus"])
+    gross=balance(["FinancingReceivableExcludingAccruedInterestBeforeAllowanceForCreditLoss"])
+    credit=-nonaccrual/gross if nonaccrual is not None and gross is not None and gross>0 and 0<=nonaccrual<=gross else None
+    # Underwriting margin requires reported underwriting income, not claims-only
+    # proxies or consolidated net profit. Both annual inputs must be comparable.
+    uw=series(["UnderwritingIncomeLoss"]).get(d)
+    premium=series(["PremiumsEarnedNet","PremiumsEarned"]).get(d)
+    underwriting=ratio(uw,premium)
+    # Non-GAAP AFFO and AUM/crypto factors often require issuer-specific
+    # disclosures not in SEC companyfacts. Do not substitute FCF, assets or equity.
+    return dict(revenue_growth=growth(rev[d],rev.get(prev)),net_income_growth=ni_growth,
+        operating_margin=ratio(op.get(d),rev[d]),roe=ratio(ni.get(d),avg),debt_equity=de,
+        fcf_margin=ratio(fcf,rev[d]),normalized_earnings=normalized,credit_quality=credit,
+        underwriting=underwriting,affo_quality=None,aum_quality=None,crypto_nav_quality=None,
+        period_end=d,prior_period_end=prev,currency=unit,taxonomy=taxonomy,metric_version=METRIC_VERSION,
+        debt_basis=debt_basis,total_debt=total_debt,earnings_change=earnings_change,
+        earnings_growth_context=growth_context,normalized_earnings_periods=history if normalized is not None else [],
+        specialist_basis={"normalized_earnings":"mean_annual_net_margin" if normalized is not None else None,
+                          "credit_quality":"negative_nonaccrual_to_gross_receivables" if credit is not None else None,
+                          "underwriting":"reported_underwriting_income_to_earned_premiums" if underwriting is not None else None,
+                          "affo_quality":"ISSUER_EVIDENCE_REQUIRED","aum_quality":"ISSUER_EVIDENCE_REQUIRED",
+                          "crypto_nav_quality":"ISSUER_EVIDENCE_REQUIRED"},
+        earnings_context="LOSS" if ni.get(d,0)<0 else "NONNEGATIVE" if d in ni else "UNKNOWN",
+        fcf_context="NEGATIVE" if fcf is not None and fcf<0 else "NONNEGATIVE" if fcf is not None else "UNKNOWN")
 def technical(rows):
     r=sorted(latest_rows("yahoo_daily",rows).values(),key=lambda x:x["price_date"])
     if len(r)<201 or any(not all(finite(x.get(k)) for k in ("adjusted_close","close","high","low","volume")) or x["adjusted_close"]<=0 or x["close"]<=0 or x["high"]<x["low"] or x["volume"]<0 for x in r[-201:]):return {}

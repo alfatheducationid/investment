@@ -9,7 +9,7 @@ from .financial import FACT_SCHEMA_VERSION
 from .financial_health import audit,retryable
 from .analytics import fundamentals
 from .filing_evidence import references
-VERSION="financial-two-phase-v1"
+VERSION="financial-two-phase-v2"
 
 def needs_refresh(row,health,ids,facts,day):
     data=(row or {}).get("data",{})
@@ -17,7 +17,11 @@ def needs_refresh(row,health,ids,facts,day):
     key=pipeline.digest([FACT_SCHEMA_VERSION,sorted(ids),health.get("latest_filing"),health.get("latest_annual")])
     reasons=[]
     if not row or not facts:reasons.append("MISSING_ARCHIVE")
-    if data.get("fact_schema_version")!=FACT_SCHEMA_VERSION:reasons.append("OUTDATED_FACT_SCHEMA")
+    schema=data.get("fact_schema_version")
+    # V3 already has debt, operating and IFRS facts. Only fetch new V4
+    # concepts for names with relevant missing credit/underwriting inputs.
+    new_concepts_needed=bool(set(health.get("missing_metrics",[])) & {"credit_quality","underwriting"})
+    if schema!=FACT_SCHEMA_VERSION and (schema!="valuation-facts-v3-material-drivers" or new_concepts_needed):reasons.append("OUTDATED_FACT_SCHEMA")
     if set(ids)-prior:reasons.append("NEW_SEC_FILING")
     if health.get("filing_status") in ("STALE","FILING_UNVERIFIED"):reasons.append("LATEST_FILING_NOT_IN_ARCHIVE")
     annual=health.get("latest_annual")
@@ -62,6 +66,11 @@ def refresh_one(s,stock,day,key):
     r=pipeline.financial(s,stock,day,force_refresh=True,refresh_key=key)
     return dict(status="REFRESHED",**r)
 
+def compact_result(r):
+    # Detailed financial metrics/health are already persisted per issuer.
+    # A checkpoint only needs resume state, result status and bounded errors.
+    return {k:r[k] for k in ("status","retryable","reason","filing_status","annual_status","metric_status") if k in r}
+
 def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=3):
     gen=s.get("jobs/universe-publish",{}).get("generation")
     job=s.get("jobs/collect-financial",{}) or {}
@@ -93,7 +102,14 @@ def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=3):
         job["phase"]="FILING_CHECK" if job["check_pending"] else "SELECTIVE_REFRESH" if job["refresh_pending"] else "COMPLETE"
         job["attempted_initial"]=sorted(attempted)
         job["initial_complete"]=set(stocks).issubset(attempted)
-        s.put("jobs/collect-financial",job)
+        # Retry a transient checkpoint failure without discarding in-memory progress.
+        for attempt in range(3):
+            try:
+                s.put("jobs/collect-financial",job)
+                break
+            except (RuntimeError,OSError) as exc:
+                if attempt==2 or not retryable(str(exc)):raise
+                time.sleep(2**attempt)
     def invoke(sid,phase):
         try:
             if phase=="check":return check_one(s,stocks[sid],day)
@@ -117,9 +133,9 @@ def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=3):
                     batch=list(pool.map(lambda sid:invoke(sid,phase),group))
                     for sid,r in zip(group,batch):
                         attempted.add(sid);processed+=1
-                        job["results"][sid]=r
+                        job["results"][sid]=compact_result(r)
                         if phase=="check":
-                            checked+=1;job["check_results"][sid]=r
+                            checked+=1;job["check_results"][sid]={"status":r["status"]}
                             if r["status"]=="CHECKED":
                                 job["check_pending"].remove(sid)
                                 if r["refresh_reasons"]:
@@ -127,7 +143,7 @@ def run(s,stocks,day,*,limit=1000,budget=5*3600,workers=3):
                             elif not r.get("retryable"):job["check_pending"].remove(sid)
                         else:
                             refreshed+=int(r["status"]=="REFRESHED")
-                            job["refresh_results"][sid]=r
+                            job["refresh_results"][sid]={"status":r["status"]}
                             if r["status"]=="REFRESHED" or not r.get("retryable"):job["refresh_pending"].pop(sid,None)
                     if processed%25<workers:save()
                 save()

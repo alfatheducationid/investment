@@ -13,7 +13,7 @@ from .ingestion import canonical
 from .change_detection import code_identity,manifest_map,manifest_identity,research_unchanged,skip_result
 
 MODEL="screen-provisional-v1"
-METRICS_VERSION="annual-usd-adjusted-atr-v2"
+METRICS_VERSION="annual-native-currency-metrics-v3"
 
 def read_metrics(s,stock,manifests,prior=None,sessions=None):
     sid=stock["id"]; prior=prior or {}
