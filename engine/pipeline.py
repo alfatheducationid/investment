@@ -174,6 +174,7 @@ def financial(s,r,day,*,force_refresh=False,refresh_key=None):
         health=audit(r,submission,merged,day)
         if submission.get("cik") is not None:health["research_sources"]=references(submission,day)
         if refresh_key:health.update(refresh_key=refresh_key,refresh_date=day.isoformat())
+        if health.get("metric_status")=="INCOMPLETE":health["metric_gap_action"]="SOURCE_MAPPING_OR_ISSUER_EVIDENCE_REQUIRED"
         s.save_financial_health(sid,health)
     return dict(new=len(changes),filing_changed=True)
 def batch(s,kind,day,fn,stocks=None,*,deadline=None):
