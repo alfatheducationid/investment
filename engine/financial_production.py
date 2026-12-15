@@ -9,7 +9,7 @@ from .financial import FACT_SCHEMA_VERSION
 from .financial_health import audit,retryable
 from .analytics import fundamentals
 from .filing_evidence import references
-VERSION="financial-two-phase-v1"
+VERSION="financial-two-phase-v2"
 
 def needs_refresh(row,health,ids,facts,day):
     data=(row or {}).get("data",{})
@@ -17,7 +17,11 @@ def needs_refresh(row,health,ids,facts,day):
     key=pipeline.digest([FACT_SCHEMA_VERSION,sorted(ids),health.get("latest_filing"),health.get("latest_annual")])
     reasons=[]
     if not row or not facts:reasons.append("MISSING_ARCHIVE")
-    if data.get("fact_schema_version")!=FACT_SCHEMA_VERSION:reasons.append("OUTDATED_FACT_SCHEMA")
+    schema=data.get("fact_schema_version")
+    # V3 already has debt, operating and IFRS facts. Only fetch new V4
+    # concepts for names with relevant missing credit/underwriting inputs.
+    new_concepts_needed=bool(set(health.get("missing_metrics",[])) & {"credit_quality","underwriting"})
+    if schema!=FACT_SCHEMA_VERSION and (schema!="valuation-facts-v3-material-drivers" or new_concepts_needed):reasons.append("OUTDATED_FACT_SCHEMA")
     if set(ids)-prior:reasons.append("NEW_SEC_FILING")
     if health.get("filing_status") in ("STALE","FILING_UNVERIFIED"):reasons.append("LATEST_FILING_NOT_IN_ARCHIVE")
     annual=health.get("latest_annual")
